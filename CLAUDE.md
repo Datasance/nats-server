@@ -1,0 +1,31 @@
+# NATS server wrapper
+
+The NATS image for Eclipse ioFog and Datasance PoT. The wrapper binary `iofog-nats` runs upstream nats-server as a child process and adds config watch, JWT sync, JetStream reconcile and purge, and claims push. The module path is `github.com/eclipse-iofog/nats-server`. Both mirrors share the code; CI variables select the registry and labels.
+
+## Layout
+
+```
+cmd/iofog-nats/   wrapper entry point
+internal/         claimspush, config, exec, jspurge, jwtcopy, nats, watch
+Dockerfile, Dockerfile.dev, Dockerfile.edge
+docs/, test/ (including test/fixtures/ci), scripts/
+```
+
+## Build and test
+
+- Go version: the one in `go.mod`.
+- Gates before a pull request: `make fmt-check`, `make lint`, `make test`, `make security-code`, `make vulncheck`.
+- CI also runs a Docker smoke test on all four platforms (start with `test/fixtures/ci/server.conf`, check `/healthz`).
+
+## Rules
+
+- Branch from `develop` (feature branches `nats-server/<plan>-<slug>`); pull requests target `develop`.
+- Keep the integration contracts in the README: nats-server runs as a child process; reload uses SIGHUP (a leaf node uses SIGHUP for TLS only, otherwise SIGINT and restart); JWT sync, JetStream purge, claims push, and the `NATS_*` environment variables.
+- No product-specific runtime variables in Go code (`IOFOG_*`, `POT_*`, `NATS_DISTRIBUTION`).
+- Don't rename the workload label `iofog-nats` or the wrapper binary.
+- Base images are pinned by digest; the embedded nats-server version is pinned. Update them deliberately and record it in the changelog.
+- User-facing changes get a `CHANGELOG.md` entry under `[Unreleased]`.
+
+## Security
+
+Report vulnerabilities through the Eclipse Foundation process. Never commit operator seeds, account JWTs, credentials or keys, including in fixtures.
