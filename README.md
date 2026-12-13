@@ -12,7 +12,7 @@ NATS server image for use on **Eclipse ioFog**  and **Datasance PoT** (Kubernete
 
 Both **Kubernetes** (ioFog-controller mounting ConfigMaps/Secrets) and **Edgelet** (Edgelet binding config) use the same contract: mount the server config, account config, and TLS directory at the paths below (or override with env vars).
 
-How the wrapper starts `nats-server`, watches those mounts, and applies changes on a Kubernetes hub versus an ioFog or PoT edge node is described in [docs/nats-wrapper.md](docs/nats-wrapper.md).
+How the wrapper starts `nats-server`, watches those mounts, and applies changes on a Kubernetes hub and on an Edgelet node is described in the reference, starting at [docs/README.md](docs/README.md). The same pages publish at [docs.datasance.com/reference/nats-server](https://docs.datasance.com/reference/nats-server/).
 
 ## Environment variables
 
@@ -24,7 +24,7 @@ How the wrapper starts `nats-server`, watches those mounts, and applies changes 
 | `NATS_SSL_DIR`      | (deprecated fallback)     | Deprecated; used only when `NATS_TLS_DIR` is unset.                         |
 | `NATS_JWT_DIR`      | `/home/runner/nats/jwt`     | Writable directory for JWT assets used by nats-server resolver (server config must point here). Synced from `NATS_JWT_MOUNT_DIR` at startup and on change. |
 | `NATS_JWT_MOUNT_DIR`| `/tmp/nats/jwt`             | Read-only mount (e.g. K8s/ioFog) where account JWTs are placed. Watched for changes; contents are synced into `NATS_JWT_DIR` (copy and remove orphans) before reload. |
-| `NATS_SERVER_MODE`  | `server`                   | `server` (full reload on any change; reconcile + claims push on JWT) or `leaf` (SIGHUP only on TLS cert change; SIGINT+restart for other changes; reconcile + claims push on JWT; full resolver). |
+| `NATS_SERVER_MODE`  | `server`                   | `server` (full reload on any change; reconcile + claims push on JWT) or `leaf` (SIGHUP only on TLS cert change; SIGINT+restart for config, accounts or creds changes; no signal for a JWT-only change; reconcile + claims push on JWT; full resolver). |
 | `NATS_CREDS_DIR`    | `/etc/nats/creds/`          | Directory for creds files; watched for changes and triggers reload.         |
 | `NATS_SERVER_BIN`   | `/home/runner/bin/nats-server` | Path to the nats-server binary (override for local dev, e.g. `nats-server`). |
 | `NATS_MONITOR_PORT` | `8222`                    | HTTP monitoring port (nats-server `-m`). Set to `0` to disable.             |
