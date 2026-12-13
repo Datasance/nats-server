@@ -1,0 +1,20 @@
+# NATS server docs manifest (component docs contract v1).
+# Lists the pages that publish to docs.datasance.com under /reference/nats-server/.
+# Order here is the sidebar order. Pages not listed stay in the repo only.
+# The contract is in .claude/skills/datasance-docs/references/contract.md.
+contract: 1
+component: nats-server
+title: NATS server
+index: README.md
+sections:
+  - title: Deploy and configure
+    pages:
+      - deployment.md
+      - configuration.md
+  - title: Runtime
+    pages:
+      - reload.md
+      - accounts.md
+  - title: Operations
+    pages:
+      - operations.md
