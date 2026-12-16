@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Go toolchain **1.27.5** (from 1.26.11) in `go.mod`, CI workflows (`ci.yml`, `govulncheck.yml`, `release.yml`), and Docker builder stages.
+- **`golang:1.27.5-alpine`** builder digest pin in `Dockerfile` and `Dockerfile.edge`. `Dockerfile.dev` tracks the same tag.
+- **`Dockerfile`** — refresh the **UBI 9 minimal** (`user-stage`, `runtime-staging`) and **UBI 9 micro** (final stage) digest pins. The **alpine 3.22** pin in `Dockerfile.edge` is already current.
+- **golangci-lint v2.16.0** (from v2.12.2) in the `Makefile`, `ci.yml` and `release.yml`; v2.12.2 cannot load Go 1.27 packages.
+- Docs (`README.md`, `CONTRIBUTING.md`) — Go toolchain references updated to **1.27.5**.
+
+### Security
+
+- Rebuild the wrapper and the embedded `nats-server` with **Go 1.27.5**, which fixes standard-library advisories [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037) (CVE-2026-97048), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) (CVE-2026-97049), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049) (CVE-2026-97053), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) (CVE-2026-97044) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) (CVE-2026-97047).
+
 ### Documentation
 
 - `docs/` is now the component reference: an overview (`docs/README.md`) and pages for deployment, configuration, reload, accounts and operations, listed in `docs/docs.yaml`. They replace `docs/nats-wrapper.md`.
