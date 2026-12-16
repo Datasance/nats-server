@@ -21,12 +21,10 @@ This applies to the Kubernetes hub and to servers on Edgelet nodes.
 ## Change the server config
 
 1. The Controller or the operator writes a new `server.conf` into the ConfigMap.
-2. The file watcher sees a Create or Write event on that path.
+2. The file watcher sees a Create or Write event on that path, or a Create on the volume's `..data` link when Kubernetes swaps it.
 3. The content hash differs, so `config` stays a cause.
 4. In `server` mode, the wrapper sends `SIGHUP`.
 5. In `leaf` mode, the wrapper sends `SIGINT` and starts `nats-server` again, unless the same window also had a TLS change.
-
-<!-- TODO(verify): step 2 depends on how the ConfigMap volume is updated. See the TODO in reload.md. -->
 
 ## Add or remove an account
 

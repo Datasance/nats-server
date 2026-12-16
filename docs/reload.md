@@ -26,7 +26,7 @@ The wrapper watches with `fsnotify`. Each watcher debounces events for 500 milli
 
 | Cause | Path | Watcher | Events that count |
 | --- | --- | --- | --- |
-| `config` | `NATS_CONF` | The parent directory. Events for any other path are ignored. | Create, Write |
+| `config` | `NATS_CONF` | The parent directory. Events for `NATS_CONF` and for the `..data` link in that directory count; others are ignored. | Create, Write |
 | `accounts` | `NATS_ACCOUNTS` | The same file watcher, only when the file exists at startup | Create, Write |
 | `tls` | `NATS_TLS_DIR` | The directory and the folders directly under it | Create, Write, Remove |
 | `jwt` | `NATS_JWT_MOUNT_DIR` | The same directory watcher | Create, Write, Remove |
@@ -34,7 +34,9 @@ The wrapper watches with `fsnotify`. Each watcher debounces events for 500 milli
 
 The directory watcher doesn't go deeper than one level of folders. A folder created directly under the watched directory while the process runs is added to the watch. Rename and chmod events don't count.
 
-<!-- TODO(verify): Kubernetes updates a ConfigMap volume by swapping the ..data symlink, so the events carry the names ..data and ..data_tmp, not server.conf. The directory watchers react to those events. The config file watcher only reacts to events for the exact NATS_CONF path. Engineer to confirm that a ConfigMap update of server.conf reaches the config watcher. -->
+Kubernetes updates a ConfigMap volume by swapping the `..data` link, so `server.conf` itself gets no event. The file watcher also counts a Create on `..data` in the same directory. In leaf mode, the content hash then decides whether `server.conf` really changed (see below). The accounts watcher also counts `..data` and has no hash check, so a leaf whose `NATS_ACCOUNTS` file is in the same ConfigMap volume restarts on every update of that ConfigMap.
+
+This needs `NATS_CONF` at the root of the volume, because `..data` sits there. Kubernetes never updates a ConfigMap mounted with `subPath`, so no event arrives; restart the pod instead.
 
 The Controller and the operator don't mount `accounts.conf`. Account state lives in the JWT resolver directory. The accounts watcher is for a deployment that puts that file next to the server config.
 
