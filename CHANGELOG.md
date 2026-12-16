@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **SBOM**: `make sbom` writes `SBOM.md`, `LICENSE-3RD-PARTY.md`, `sbom.cdx.json` (CycloneDX 1.6) and `sbom.spdx.json` (SPDX 2.3) from `sbom.json` with license-gen v1.0.0. They cover the wrapper's Go modules and the embedded nats-server release. CI runs `make sbom-check`, which fails when the files are stale.
+
 ### Changed
 
 - Embedded **nats-server v2.15.4** (from v2.15.3) in `Dockerfile`, `Dockerfile.dev`, and `Dockerfile.edge`; see [nats-server compare v2.15.3...v2.15.4](https://github.com/nats-io/nats-server/compare/v2.15.3...v2.15.4) and the upstream [v2.15.4 release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4).

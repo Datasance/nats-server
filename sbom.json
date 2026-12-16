@@ -1,0 +1,45 @@
+{
+  "subject": {
+    "name": "nats-server",
+    "purl": "pkg:golang/github.com/eclipse-iofog/nats-server",
+    "license": "EPL-2.0",
+    "note": "Source tree of the iofog-nats wrapper, plus the upstream nats-server release that the image embeds."
+  },
+  "namespace": "https://github.com/eclipse-iofog/nats-server/sbom/",
+  "propPrefix": "nats-server:",
+  "go": [{
+    "dir": "",
+    "required": [
+      {"name": "linux-amd64", "env": ["GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0"], "pkgs": ["./cmd/iofog-nats"]},
+      {"name": "linux-arm64", "env": ["GOOS=linux", "GOARCH=arm64", "CGO_ENABLED=0"], "pkgs": ["./cmd/iofog-nats"]},
+      {"name": "linux-arm", "env": ["GOOS=linux", "GOARCH=arm", "GOARM=7", "CGO_ENABLED=0"], "pkgs": ["./cmd/iofog-nats"]},
+      {"name": "linux-riscv64", "env": ["GOOS=linux", "GOARCH=riscv64", "CGO_ENABLED=0"], "pkgs": ["./cmd/iofog-nats"]}
+    ],
+    "tests": [
+      {"name": "test", "env": ["GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0"], "pkgs": ["./..."], "test": true, "allowErrors": true}
+    ]
+  }],
+  "components": [
+    {
+      "name": "github.com/nats-io/nats-server/v2",
+      "version": "v2.15.4",
+      "purl": "pkg:golang/github.com/nats-io/nats-server/v2@v2.15.4",
+      "type": "application",
+      "scope": "required",
+      "license": "Apache-2.0",
+      "closures": ["image"],
+      "note": "Built from source by the Dockerfiles and run by the wrapper as a child process. Its own dependencies are not listed here."
+    }
+  ],
+  "text": {
+    "intro": [
+      "This file describes the **source tree** of the `iofog-nats` wrapper: which modules it compiles, at which versions, under which licenses. It also lists the upstream nats-server release that the container image builds and runs.",
+      "`sbom.cdx.json` and `sbom.spdx.json` list required and optional components that have a version. They omit excluded modules, which nothing here compiles. Those stay in the inventory below. This file does not describe the container image: its base image and the dependencies of nats-server are not listed here."
+    ],
+    "scopes": {
+      "required": "Compiled into `iofog-nats` on a Linux platform the image ships (amd64, arm64, arm/v7, riscv64), or embedded in the image",
+      "optional": "Compiled into tests only",
+      "excluded": "Present in `go list -m all` and compiled into nothing here"
+    }
+  }
+}

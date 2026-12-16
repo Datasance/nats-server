@@ -20,7 +20,11 @@ GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 GOVULNCHECK_VERSION ?= v1.1.4
 GOSEC_SCOPE           := ./cmd/... ./internal/...
 
-.PHONY: all build test lint lint-fix install-lint fmt fmt-check vet vulncheck security-code clean install docker-build
+# license-gen writes the SBOM files from sbom.json
+LICENSEGEN_VERSION ?= v1.0.0
+LICENSEGEN         := go run github.com/Datasance/license-gen/cmd/license-gen@$(LICENSEGEN_VERSION)
+
+.PHONY: all build test lint lint-fix install-lint fmt fmt-check vet vulncheck security-code sbom sbom-check clean install docker-build
 
 all: build test
 
@@ -75,6 +79,12 @@ security-code:
 		go install github.com/securego/gosec/v2/cmd/gosec@latest; \
 	fi
 	@gosec -exclude-dir=build $(GOSEC_SCOPE)
+
+sbom:
+	$(LICENSEGEN)
+
+sbom-check:
+	$(LICENSEGEN) -check
 
 clean:
 	rm -rf bin/

@@ -1,0 +1,218 @@
+{
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "creationInfo": {
+    "created": "1970-01-01T00:00:00Z",
+    "creators": [
+      "Tool: license-gen-1.0.0"
+    ]
+  },
+  "dataLicense": "CC0-1.0",
+  "documentNamespace": "https://github.com/eclipse-iofog/nats-server/sbom/7d6058da98e9d7f7e1c8c41a9e4d8d24af23974ca67b5b8a2e7a3ec5241d46d2",
+  "extractedLicensingInfos": [],
+  "name": "nats-server",
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server",
+      "copyrightText": "NOASSERTION",
+      "description": "Source tree of the iofog-nats wrapper, plus the upstream nats-server release that the image embeds.",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/eclipse-iofog/nats-server",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "EPL-2.0",
+      "licenseDeclared": "EPL-2.0",
+      "name": "nats-server",
+      "versionInfo": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-fsnotify-fsnotify-v1.10.1",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/fsnotify/fsnotify@v1.10.1",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "name": "github.com/fsnotify/fsnotify",
+      "versionInfo": "v1.10.1"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-klauspost-compress-v1.20.2",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/klauspost/compress@v1.20.2",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 OR BSD-3-Clause OR MIT",
+      "licenseDeclared": "Apache-2.0 OR BSD-3-Clause OR MIT",
+      "name": "github.com/klauspost/compress",
+      "versionInfo": "v1.20.2"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-nats-io-nats-server-v2-v2.15.4",
+      "copyrightText": "NOASSERTION",
+      "description": "Built from source by the Dockerfiles and run by the wrapper as a child process. Its own dependencies are not listed here.",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/nats-io/nats-server/v2@v2.15.4",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "name": "github.com/nats-io/nats-server/v2",
+      "versionInfo": "v2.15.4"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-nats-io-nats.go-v1.54.0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/nats-io/nats.go@v1.54.0",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "name": "github.com/nats-io/nats.go",
+      "versionInfo": "v1.54.0"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-nats-io-nkeys-v0.4.16",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/nats-io/nkeys@v0.4.16",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "name": "github.com/nats-io/nkeys",
+      "versionInfo": "v0.4.16"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-github.com-nats-io-nuid-v1.0.1",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/github.com/nats-io/nuid@v1.0.1",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0",
+      "licenseDeclared": "Apache-2.0",
+      "name": "github.com/nats-io/nuid",
+      "versionInfo": "v1.0.1"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-golang.org-x-crypto-v0.57.0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/golang.org/x/crypto@v0.57.0",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "name": "golang.org/x/crypto",
+      "versionInfo": "v0.57.0"
+    },
+    {
+      "SPDXID": "SPDXRef-pkg-golang-golang.org-x-sys-v0.48.0",
+      "copyrightText": "NOASSERTION",
+      "downloadLocation": "NOASSERTION",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceLocator": "pkg:golang/golang.org/x/sys@v0.48.0",
+          "referenceType": "purl"
+        }
+      ],
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "name": "golang.org/x/sys",
+      "versionInfo": "v0.48.0"
+    }
+  ],
+  "relationships": [
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server",
+      "relationshipType": "DESCRIBES",
+      "spdxElementId": "SPDXRef-DOCUMENT"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-fsnotify-fsnotify-v1.10.1",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-klauspost-compress-v1.20.2",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-nats-io-nats-server-v2-v2.15.4",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-nats-io-nats.go-v1.54.0",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-nats-io-nkeys-v0.4.16",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-github.com-nats-io-nuid-v1.0.1",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-golang.org-x-crypto-v0.57.0",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    },
+    {
+      "relatedSpdxElement": "SPDXRef-pkg-golang-golang.org-x-sys-v0.48.0",
+      "relationshipType": "DEPENDS_ON",
+      "spdxElementId": "SPDXRef-pkg-golang-github.com-eclipse-iofog-nats-server"
+    }
+  ],
+  "spdxVersion": "SPDX-2.3"
+}

@@ -24,6 +24,7 @@ docs/, test/ (including test/fixtures/ci), scripts/
 - No product-specific runtime variables in Go code (`IOFOG_*`, `POT_*`, `NATS_DISTRIBUTION`).
 - Don't rename the workload label `iofog-nats` or the wrapper binary.
 - Base images are pinned by digest; the embedded nats-server version is pinned. Update them deliberately and record it in the changelog.
+- After changing `go.mod`, `go.sum` or the embedded nats-server version, update `sbom.json` if needed, run `make sbom` and commit the four SBOM files; CI runs `make sbom-check`.
 - User-facing changes get a `CHANGELOG.md` entry under `[Unreleased]`.
 
 ## Security

@@ -1,0 +1,202 @@
+{
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:golang/github.com/fsnotify/fsnotify@v1.10.1",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "name": "github.com/fsnotify/fsnotify",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/github.com/fsnotify/fsnotify@v1.10.1",
+      "scope": "required",
+      "type": "library",
+      "version": "v1.10.1"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/klauspost/compress@v1.20.2",
+      "licenses": [
+        {
+          "expression": "Apache-2.0 OR BSD-3-Clause OR MIT"
+        }
+      ],
+      "name": "github.com/klauspost/compress",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/github.com/klauspost/compress@v1.20.2",
+      "scope": "required",
+      "type": "library",
+      "version": "v1.20.2"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/nats-io/nats-server/v2@v2.15.4",
+      "description": "Built from source by the Dockerfiles and run by the wrapper as a child process. Its own dependencies are not listed here.",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "github.com/nats-io/nats-server/v2",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "image"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nats-server/v2@v2.15.4",
+      "scope": "required",
+      "type": "application",
+      "version": "v2.15.4"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/nats-io/nats.go@v1.54.0",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "github.com/nats-io/nats.go",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nats.go@v1.54.0",
+      "scope": "required",
+      "type": "library",
+      "version": "v1.54.0"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/nats-io/nkeys@v0.4.16",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "github.com/nats-io/nkeys",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nkeys@v0.4.16",
+      "scope": "required",
+      "type": "library",
+      "version": "v0.4.16"
+    },
+    {
+      "bom-ref": "pkg:golang/github.com/nats-io/nuid@v1.0.1",
+      "licenses": [
+        {
+          "expression": "Apache-2.0"
+        }
+      ],
+      "name": "github.com/nats-io/nuid",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/github.com/nats-io/nuid@v1.0.1",
+      "scope": "required",
+      "type": "library",
+      "version": "v1.0.1"
+    },
+    {
+      "bom-ref": "pkg:golang/golang.org/x/crypto@v0.57.0",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "name": "golang.org/x/crypto",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/crypto@v0.57.0",
+      "scope": "required",
+      "type": "library",
+      "version": "v0.57.0"
+    },
+    {
+      "bom-ref": "pkg:golang/golang.org/x/sys@v0.48.0",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "name": "golang.org/x/sys",
+      "properties": [
+        {
+          "name": "nats-server:closures",
+          "value": "linux-amd64,linux-arm,linux-arm64,linux-riscv64"
+        }
+      ],
+      "purl": "pkg:golang/golang.org/x/sys@v0.48.0",
+      "scope": "required",
+      "type": "library",
+      "version": "v0.48.0"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "pkg:golang/github.com/fsnotify/fsnotify@v1.10.1",
+        "pkg:golang/github.com/klauspost/compress@v1.20.2",
+        "pkg:golang/github.com/nats-io/nats-server/v2@v2.15.4",
+        "pkg:golang/github.com/nats-io/nats.go@v1.54.0",
+        "pkg:golang/github.com/nats-io/nkeys@v0.4.16",
+        "pkg:golang/github.com/nats-io/nuid@v1.0.1",
+        "pkg:golang/golang.org/x/crypto@v0.57.0",
+        "pkg:golang/golang.org/x/sys@v0.48.0"
+      ],
+      "ref": "pkg:golang/github.com/eclipse-iofog/nats-server"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "pkg:golang/github.com/eclipse-iofog/nats-server",
+      "description": "Source tree of the iofog-nats wrapper, plus the upstream nats-server release that the image embeds.",
+      "licenses": [
+        {
+          "expression": "EPL-2.0"
+        }
+      ],
+      "name": "nats-server",
+      "purl": "pkg:golang/github.com/eclipse-iofog/nats-server",
+      "scope": "required",
+      "type": "application",
+      "version": "NOASSERTION"
+    },
+    "timestamp": "1970-01-01T00:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "name": "license-gen",
+          "type": "application",
+          "version": "1.0.0"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:62cca545-2c1c-5155-b5a6-27b96c468106",
+  "specVersion": "1.6",
+  "version": 1
+}

@@ -64,6 +64,9 @@ jobs:
       - name: Check formatting
         run: make fmt-check
 
+      - name: SBOM drift check
+        run: make sbom-check
+
   docker-build-smoke:
     name: Docker runtime smoke
     runs-on: ubuntu-latest
