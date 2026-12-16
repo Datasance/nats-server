@@ -14,7 +14,7 @@ endif
 export PATH := $(GOBIN):$(PATH)
 
 # golangci-lint — pinned version; override with GOLANGCI_LINT_VERSION=vX.Y.Z
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GOLANGCI_LINT_VERSION ?= v2.16.0
 GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 
 GOVULNCHECK_VERSION ?= v1.1.4
