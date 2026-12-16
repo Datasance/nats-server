@@ -51,7 +51,7 @@ CI runs the same gates on PR and push to **`develop`**, plus a Docker runtime sm
 2. Update **CHANGELOG.md** under `[Unreleased]` for user-facing changes that ship before the next tagged release.
 3. Preserve wrapper integration contracts documented in [README.md](README.md): child exec of nats-server, SIGHUP reload (leaf: SIGHUP for TLS only, SIGINT+restart otherwise), JWT sync, JetStream purge, claims push, and the **`NATS_*`** env contract.
 4. Do **not** add product-specific runtime env vars (`IOFOG_*`, `POT_*`, `NATS_DISTRIBUTION` in Go code).
-5. Do **not** rename the workload label **`iofog-nats`** or the wrapper binary name.
+5. Do **not** rename the wrapper binary **`iofog-nats`**. On an Edgelet node the container is identified by the label **`edgelet.iofog.org/role=nats`**, not by a legacy `iofog-nats` label.
 
 ## Updating digest-pinned dependencies
 
