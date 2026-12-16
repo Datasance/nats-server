@@ -9,15 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Embedded **nats-server v2.15.4** (from v2.15.3) in `Dockerfile`, `Dockerfile.dev`, and `Dockerfile.edge`; see [nats-server compare v2.15.3...v2.15.4](https://github.com/nats-io/nats-server/compare/v2.15.3...v2.15.4) and the upstream [v2.15.4 release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4).
 - Go toolchain **1.27.5** (from 1.26.11) in `go.mod`, CI workflows (`ci.yml`, `govulncheck.yml`, `release.yml`), and Docker builder stages.
 - **`golang:1.27.5-alpine`** builder digest pin in `Dockerfile` and `Dockerfile.edge`. `Dockerfile.dev` tracks the same tag.
 - **`Dockerfile`** — refresh the **UBI 9 minimal** (`user-stage`, `runtime-staging`) and **UBI 9 micro** (final stage) digest pins. The **alpine 3.22** pin in `Dockerfile.edge` is already current.
+- **`github.com/klauspost/compress`** v1.20.2 (from v1.20.0, indirect).
 - **golangci-lint v2.16.0** (from v2.12.2) in the `Makefile`, `ci.yml` and `release.yml`; v2.12.2 cannot load Go 1.27 packages.
-- Docs (`README.md`, `CONTRIBUTING.md`) — Go toolchain references updated to **1.27.5**.
+- Docs (`README.md`, `CONTRIBUTING.md`) — references updated to **Go 1.27.5** and **nats-server v2.15.4** (image tag examples change at release).
 
 ### Security
 
 - Rebuild the wrapper and the embedded `nats-server` with **Go 1.27.5**, which fixes standard-library advisories [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037) (CVE-2026-97048), [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039) (CVE-2026-97049), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049) (CVE-2026-97053), [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) (CVE-2026-97044) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052) (CVE-2026-97047).
+- **`github.com/klauspost/compress`** v1.20.2 fixes [GO-2026-6865](https://pkg.go.dev/vuln/GO-2026-6865) (CVE-2026-116591, GHSA-fpmh-frq8-7rj8). The wrapper does not call the affected code; the bump clears the govulncheck module finding.
+
+### Notes
+
+- No wrapper code or `NATS_*` env contract changes. Server behavior changes for this bump are in the upstream [v2.15.4 release notes](https://github.com/nats-io/nats-server/releases/tag/v2.15.4).
 
 ### Documentation
 
