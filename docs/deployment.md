@@ -126,8 +126,6 @@ The Controller sets this health check on the microservice:
 curl -f http://localhost:8222/healthz | grep -q 'status.*ok'
 ```
 
-Interval 30 seconds, timeout 10 seconds, start period 60 seconds, 3 retries. The command needs a shell. The `linux/arm/v7` and `linux/riscv64` image has `/bin/sh`. The `linux/amd64` and `linux/arm64` image, based on UBI 9 micro, doesn't, which is why the Kubernetes probes are HTTP GET requests.
-
-<!-- TODO(verify): the CMD-SHELL health check above needs /bin/sh, which the UBI 9 micro image (amd64, arm64) doesn't have. Engineer to confirm how Edgelet runs this check on amd64 and arm64 nodes. -->
+Interval 30 seconds, timeout 10 seconds, start period 60 seconds, 3 retries. The command needs a shell, `curl` and `grep`. Both images have them: the `linux/amd64` and `linux/arm64` image, based on UBI 9 micro, has `/bin/sh` from the base image and gets `curl` and `grep` from the build stage. The `linux/arm/v7` and `linux/riscv64` image has the Alpine shell, `curl` and `grep`. On Kubernetes the operator uses HTTP GET probes instead.
 
 A new volume mapping sets `rebuild` on the microservice, so Edgelet recreates the container. A config or JWT change that only updates an existing mount doesn't need a new container. The wrapper notices the file change.
