@@ -17,7 +17,7 @@ export PATH := $(GOBIN):$(PATH)
 GOLANGCI_LINT_VERSION ?= v2.16.0
 GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 
-GOVULNCHECK_VERSION ?= v1.1.4
+GOVULNCHECK_VERSION ?= v1.11.0
 GOSEC_SCOPE           := ./cmd/... ./internal/...
 
 # license-gen writes the SBOM files from sbom.json
@@ -63,10 +63,8 @@ vet:
 
 vulncheck:
 	@echo "Running govulncheck..."
-	@if ! command -v govulncheck >/dev/null 2>&1; then \
-		echo "Installing govulncheck..."; \
-		go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION); \
-	fi
+	@echo "Installing govulncheck $(GOVULNCHECK_VERSION) with $$(go env GOVERSION)..."
+	@go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
 	@chmod +x scripts/vulncheck.sh
 	@scripts/vulncheck.sh
 	@echo "Verifying module integrity..."
