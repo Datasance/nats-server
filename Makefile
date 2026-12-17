@@ -18,6 +18,7 @@ GOLANGCI_LINT_VERSION ?= v2.16.0
 GOLANGCI_LINT         := $(GOBIN)/golangci-lint
 
 GOVULNCHECK_VERSION ?= v1.11.0
+GOSEC_VERSION ?= v2.30.0
 GOSEC_SCOPE           := ./cmd/... ./internal/...
 
 # license-gen writes the SBOM files from sbom.json
@@ -35,11 +36,13 @@ build:
 test:
 	go test ./...
 
+.PHONY: $(GOLANGCI_LINT)
 $(GOLANGCI_LINT):
-	@echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) -> $(GOBIN)..."
-	@curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
-		| sh -s -- -b $(GOBIN) $(GOLANGCI_LINT_VERSION)
-	@echo "golangci-lint $(GOLANGCI_LINT_VERSION) installed"
+	@if [ "$$($(GOLANGCI_LINT) version --short 2>/dev/null)" != "$(GOLANGCI_LINT_VERSION:v%=%)" ]; then \
+		echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) -> $(GOBIN)..."; \
+		curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh \
+			| sh -s -- -b $(GOBIN) $(GOLANGCI_LINT_VERSION); \
+	fi
 
 install-lint: $(GOLANGCI_LINT)
 	@$(GOLANGCI_LINT) version
@@ -72,10 +75,8 @@ vulncheck:
 
 security-code:
 	@echo "Running Go static security analysis..."
-	@if ! command -v gosec >/dev/null 2>&1; then \
-		echo "Installing gosec..."; \
-		go install github.com/securego/gosec/v2/cmd/gosec@latest; \
-	fi
+	@echo "Installing gosec $(GOSEC_VERSION) with $$(go env GOVERSION)..."
+	@go install github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION)
 	@gosec -exclude-dir=build $(GOSEC_SCOPE)
 
 sbom:
