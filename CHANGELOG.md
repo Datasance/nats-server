@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.15.4] - 2026-12-17
+
 ### Fixed
 
 - **Config reload on Kubernetes**: a ConfigMap update of the server config now triggers a reload. Kubernetes swaps the volume's `..data` link and sends no event for `server.conf` itself, so the watcher missed the change and the running server kept the old config. The config and accounts watchers now also react to a Create on `..data` in their directory. In leaf mode the content hash check still skips a restart when `server.conf` did not change.

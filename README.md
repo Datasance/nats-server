@@ -52,13 +52,13 @@ When an account is removed from the JWT resolver directory, NATS no longer accep
 
 | Platform | Dockerfile | Base | Registry example |
 |----------|------------|------|------------------|
-| linux/amd64, linux/arm64 | `Dockerfile` | UBI 9 micro (Red Hat certified) | `ghcr.io/datasance/nats:2.15.3` |
+| linux/amd64, linux/arm64 | `Dockerfile` | UBI 9 micro (Red Hat certified) | `ghcr.io/datasance/nats:2.15.4` |
 | linux/arm/v7, linux/riscv64 | `Dockerfile.edge` | Alpine 3.22 | same manifest tag |
 
 - **User**: non-root `runner` (uid 10000).
 - **Production binaries**: `iofog-nats` (entrypoint), `nats-server` v2.15.4, **`curl`**, and **`grep`** for in-container healthchecks. **No nats-cli** in published images.
 - **Healthcheck**: UBI has no shell — use exec form, e.g. `["CMD", "/usr/bin/curl", "-f", "http://127.0.0.1:8222/healthz"]`. Edge images include `/bin/sh` for `CMD-SHELL` (e.g. `curl … | grep -q`).
-- **Release tags** (on `v*` git tag only): `:semver` (e.g. `:2.15.3`), `:latest`, and `:main` (same digest).
+- **Release tags** (on `v*` git tag only): `:semver` (e.g. `:2.15.4`), `:latest`, and `:main` (same digest).
 
 Use **`Dockerfile.dev`** locally when you need nats-cli for debugging; it is not published to GHCR.
 
