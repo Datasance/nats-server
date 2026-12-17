@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Signed images with SBOM and provenance**: the release workflow attaches a BuildKit SBOM and SLSA provenance attestation to each pushed image and signs the published manifest with keyless cosign. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/nats-server/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+
 ### Fixed
 
 - `make vulncheck` installs **govulncheck v1.11.0** (from v1.1.4) every run, so it is always built with the Go version in use. v1.1.4 cannot analyse Go 1.27 code, and a govulncheck binary built with an older Go fails to load Go 1.27 packages.
