@@ -86,6 +86,8 @@ jobs:
           file: Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          provenance: true
+          sbom: true
           build-args: |
             OCI_SOURCE_REPO=${{ env.OCI_SOURCE_REPO }}
             OCI_VERSION=${{ env.SEMVER }}
@@ -139,6 +141,8 @@ jobs:
           file: Dockerfile.edge
           platforms: linux/arm/v7,linux/riscv64
           push: true
+          provenance: true
+          sbom: true
           build-args: |
             OCI_SOURCE_REPO=${{ env.OCI_SOURCE_REPO }}
             OCI_VERSION=${{ env.SEMVER }}
@@ -153,6 +157,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -190,3 +195,16 @@ jobs:
             -t "${NATS_CONTAINER_IMAGE}:main" \
             "${NATS_CONTAINER_IMAGE}:${SEMVER}-ubi" \
             "${NATS_CONTAINER_IMAGE}:${SEMVER}-edge"
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Sign the manifest
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect "${NATS_CONTAINER_IMAGE}:${SEMVER}" --format '{{json .Manifest}}' | jq -r '.digest')
+          case "$digest" in
+            sha256:*) ;;
+            *) echo "manifest digest is missing" >&2; exit 1 ;;
+          esac
+          cosign sign --yes "${NATS_CONTAINER_IMAGE}@${digest}"
+          printf '%s:%s@%s\n' "$NATS_CONTAINER_IMAGE" "${SEMVER}" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
