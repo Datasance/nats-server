@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func clearEnv(t *testing.T, keys ...string) {
@@ -186,4 +187,64 @@ func TestGetJetStreamStoreDir(t *testing.T) {
 			t.Fatalf("GetJetStreamStoreDir() = %q, want empty", got)
 		}
 	})
+}
+
+func TestWatchdogRestartLimitSettings(t *testing.T) {
+	t.Setenv(EnvNatsWatchdogMaxRestarts, "")
+	t.Setenv(EnvNatsWatchdogRestartWindow, "")
+	if got := GetWatchdogMaxRestarts(); got != 3 {
+		t.Errorf("default max restarts = %d, want 3", got)
+	}
+	if got := GetWatchdogRestartWindow(); got != 30*time.Minute {
+		t.Errorf("default window = %v, want 30m", got)
+	}
+	t.Setenv(EnvNatsWatchdogMaxRestarts, "0")
+	t.Setenv(EnvNatsWatchdogRestartWindow, "1h")
+	if got := GetWatchdogMaxRestarts(); got != 0 {
+		t.Errorf("max restarts = %d, want 0 (no limit)", got)
+	}
+	if got := GetWatchdogRestartWindow(); got != time.Hour {
+		t.Errorf("window = %v, want 1h", got)
+	}
+	t.Setenv(EnvNatsWatchdogMaxRestarts, "-1")
+	t.Setenv(EnvNatsWatchdogRestartWindow, "0")
+	if got := GetWatchdogMaxRestarts(); got != 3 {
+		t.Errorf("invalid max restarts = %d, want 3", got)
+	}
+	if got := GetWatchdogRestartWindow(); got != 30*time.Minute {
+		t.Errorf("invalid window = %v, want 30m", got)
+	}
+}
+
+func TestWatchdogSettings(t *testing.T) {
+	tests := []struct {
+		name                   string
+		interval, timeout, max string
+		wantInterval           time.Duration
+		wantTimeout            time.Duration
+		wantFailures           int
+	}{
+		{name: "defaults", wantInterval: 30 * time.Second, wantTimeout: 10 * time.Second, wantFailures: 3},
+		{name: "set", interval: "1m", timeout: "5s", max: "5", wantInterval: time.Minute, wantTimeout: 5 * time.Second, wantFailures: 5},
+		{name: "interval 0 turns it off", interval: "0", wantInterval: 0, wantTimeout: 10 * time.Second, wantFailures: 3},
+		{name: "interval 0s turns it off", interval: "0s", wantInterval: 0, wantTimeout: 10 * time.Second, wantFailures: 3},
+		{name: "invalid values fall back", interval: "soon", timeout: "0", max: "0", wantInterval: 30 * time.Second, wantTimeout: 10 * time.Second, wantFailures: 3},
+		{name: "negative values fall back", interval: "-5s", timeout: "-1s", max: "-2", wantInterval: 30 * time.Second, wantTimeout: 10 * time.Second, wantFailures: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvNatsWatchdogInterval, tt.interval)
+			t.Setenv(EnvNatsWatchdogTimeout, tt.timeout)
+			t.Setenv(EnvNatsWatchdogFailures, tt.max)
+			if got := GetWatchdogInterval(); got != tt.wantInterval {
+				t.Errorf("GetWatchdogInterval() = %v, want %v", got, tt.wantInterval)
+			}
+			if got := GetWatchdogTimeout(); got != tt.wantTimeout {
+				t.Errorf("GetWatchdogTimeout() = %v, want %v", got, tt.wantTimeout)
+			}
+			if got := GetWatchdogFailures(); got != tt.wantFailures {
+				t.Errorf("GetWatchdogFailures() = %d, want %d", got, tt.wantFailures)
+			}
+		})
+	}
 }

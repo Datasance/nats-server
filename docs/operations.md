@@ -60,6 +60,40 @@ A TLS-only change on the same leaf still uses `SIGHUP` and keeps the process.
 | `JetStream account purge initiated for <account>` | The purge request succeeded. |
 | `Claims update: pushed N account JWTs` | The claims push finished. |
 | `NATS_SSL_DIR is deprecated; use NATS_TLS_DIR instead` | The container uses the old TLS directory variable. |
+| `Watchdog: probing ... every ...` | The watchdog is on, with these settings. |
+| `Watchdog: off, ...` | The watchdog is off: `NATS_WATCHDOG_INTERVAL` is `0` or `NATS_SYS_USER_CRED_PATH` is unset. |
+| `Watchdog: first probe passed, watching nats-server` | Failures count from now on. |
+| `Watchdog: probe failed before any probe passed, not counting it ...` | The probe has never passed since the start. Check the system user credentials and `NATS_CLIENT_URL`. |
+| `Watchdog: probe N/M failed: ...` | One probe failed. |
+| `Watchdog: nats-server responds again after N failed probe(s)` | A probe passed after failures; the count starts again. |
+| `Watchdog: nats-server not responding after N probes ...` | The watchdog restarts `nats-server`. A goroutine dump starting with `SIGQUIT: quit` follows. |
+| `Sent SIGQUIT to nats-server for a goroutine dump and restart` | The watchdog stopped `nats-server`. |
+| `Sent SIGKILL to nats-server, it did not exit after SIGQUIT` | The process didn't exit within 15 seconds of `SIGQUIT`. |
+| `ERROR: Watchdog: ... not restarting it again` | The restart limit was reached. `nats-server` still isn't responding and needs an operator. |
+
+## Watchdog
+
+The watchdog restarts `nats-server` when it stays connected but stops routing messages, and logs the goroutine dump that shows where it was stuck.
+
+It runs when `NATS_WATCHDOG_INTERVAL` is not `0` and `NATS_SYS_USER_CRED_PATH` is set. It keeps one client connection to `NATS_CLIENT_URL` with the system user. Every interval it runs one probe, limited to `NATS_WATCHDOG_TIMEOUT`:
+
+1. Publish to a subscription of its own and wait for the message. This goes through a client read loop, the subscription index and delivery.
+2. Request `$SYS.REQ.SERVER.<server-id>.CONNZ` with `limit: 1`. The server gathers every client connection to answer it.
+
+A probe fails when a step doesn't finish in time or the connection is down. Failures count only after one probe has passed since `nats-server` started, so wrong credentials or a wrong `NATS_CLIENT_URL` never restart a healthy server; the wrapper logs the first such failure once. After `NATS_WATCHDOG_FAILURES` counted failures in a row, the wrapper:
+
+1. Logs `Watchdog: nats-server not responding ...`.
+2. Sends `SIGQUIT` to `nats-server`. `nats-server` doesn't handle that signal, so the Go runtime prints every goroutine stack to standard error and exits. The wrapper logs all of it.
+3. Sends `SIGKILL` if the same process is still running 15 seconds later.
+4. Starts `nats-server` again, as for a leaf restart.
+
+The watchdog restarts `nats-server` at most `NATS_WATCHDOG_MAX_RESTARTS` times (default `3`) within `NATS_WATCHDOG_RESTART_WINDOW` (default `30m`). Past that limit it logs `ERROR: Watchdog: ... not restarting it again` and leaves the process as it is, so a fault that keeps coming back is raised as an incident instead of a server that restarts every few minutes.
+
+The watchdog doesn't probe in the first 30 seconds after `nats-server` starts, while a restart is in progress or while the child isn't running. A skipped probe resets the count. With the defaults, a stall is restarted after about 90 to 120 seconds.
+
+The probes use the system account only. A stall that blocks one application account and leaves the system account and the client list working isn't detected.
+
+To capture a dump by hand, run `kill -QUIT <nats-server pid>` in the container. The watchdog didn't ask for it, so the wrapper exits after the dump and the container restarts.
 
 ## What the wrapper doesn't do
 

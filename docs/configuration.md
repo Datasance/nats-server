@@ -27,6 +27,11 @@ The wrapper reads only these variables. Unset means the default. There is no pro
 | `NATS_SYS_USER_CRED_PATH` | None | System account user credentials. Required for the JetStream purge and claims push. Empty skips both. A relative path is joined to `NATS_CREDS_DIR`. |
 | `NATS_CLIENT_URL` | `nats://127.0.0.1:4222` | Where the wrapper connects for the purge and claims push. |
 | `NATS_JETSTREAM_STORE_DIR` | Parsed from the server config | Overrides `jetstream.store_dir` for the account purge only. It doesn't change the server's store path. A relative path is joined to the directory of `NATS_CONF`. |
+| `NATS_WATCHDOG_INTERVAL` | `30s` | Time between watchdog probes, as a Go duration such as `30s` or `1m`. `0` turns the watchdog off. An invalid or negative value falls back to `30s`. See [Watchdog](operations.md#watchdog). |
+| `NATS_WATCHDOG_TIMEOUT` | `10s` | Time limit for one probe. An invalid, zero or negative value falls back to `10s`. |
+| `NATS_WATCHDOG_FAILURES` | `3` | Failed probes in a row after which the watchdog restarts `nats-server`. A value below `1` falls back to `3`. |
+| `NATS_WATCHDOG_MAX_RESTARTS` | `3` | Watchdog restarts allowed within `NATS_WATCHDOG_RESTART_WINDOW`. Past that, the watchdog logs an error and leaves `nats-server` running. `0` means no limit. A negative or invalid value falls back to `3`. |
+| `NATS_WATCHDOG_RESTART_WINDOW` | `30m` | Sliding window for `NATS_WATCHDOG_MAX_RESTARTS`. An invalid, zero or negative value falls back to `30m`. |
 
 The wrapper passes its whole environment to `nats-server`. Other variables, such as `SELFNAME`, `SERVER_NAME`, `JETSTREAM_KEY` and the port variables, reach `nats-server` without the wrapper reading them. A `$NAME` left in the server config is expanded by `nats-server` from that environment.
 
@@ -46,9 +51,9 @@ The wrapper starts `nats-server` with:
 nats-server -c <NATS_CONF> -m <NATS_MONITOR_PORT>
 ```
 
-The working directory is the directory of the server config, so a relative `include` resolves next to that file. Standard output and standard error of `nats-server` go to the wrapper log.
+The working directory is the directory of the server config, so a relative `include` resolves next to that file. Standard output and standard error of `nats-server` go to the wrapper log. The wrapper reads both to the end before it handles the exit, so output written just before the child exits, such as a goroutine dump, is logged in full.
 
-If the child exits and the wrapper didn't ask for a restart, the wrapper exits too: with status `1` when the child failed and `0` when it exited cleanly.
+If the child exits and neither a leaf restart nor the watchdog asked for a restart, the wrapper exits too: with status `1` when the child failed and `0` when it exited cleanly.
 
 ## Image file system
 

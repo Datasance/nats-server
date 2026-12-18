@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Watchdog**: the wrapper restarts `nats-server` when it stays up but stops routing messages. Every `NATS_WATCHDOG_INTERVAL` (default `30s`) it publishes to its own subscription and requests `$SYS.REQ.SERVER.<id>.CONNZ`, each within `NATS_WATCHDOG_TIMEOUT` (default `10s`). Failures count only after one probe has passed since the start. After `NATS_WATCHDOG_FAILURES` (default `3`) failed probes in a row it sends `SIGQUIT`, so `nats-server` logs every goroutine stack before it exits (`SIGKILL` 15 seconds later if it hasn't), and starts it again. At most `NATS_WATCHDOG_MAX_RESTARTS` (default `3`) watchdog restarts happen within `NATS_WATCHDOG_RESTART_WINDOW` (default `30m`); past that it logs an error and stops restarting. Needs `NATS_SYS_USER_CRED_PATH`; `NATS_WATCHDOG_INTERVAL=0` turns it off.
+
 - **Signed images with SBOM and provenance**: the release workflow attaches a BuildKit SBOM and SLSA provenance attestation to each pushed image and signs the published manifest with keyless cosign. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/nats-server/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
 
 ### Fixed
+
+- The wrapper logs all `nats-server` output before it handles the child's exit. Before, the pipes could close first and cut off the last lines, such as a goroutine dump. A line longer than 1 MiB is cut at 1 MiB.
 
 - `make vulncheck` installs **govulncheck v1.11.0** (from v1.1.4) every run, so it is always built with the Go version in use. v1.1.4 cannot analyse Go 1.27 code, and a govulncheck binary built with an older Go fails to load Go 1.27 packages.
 - `make security-code` installs **gosec v2.30.0** (was unpinned `@latest`) every run, and `make lint` reinstalls golangci-lint when the binary is not v2.16.0.
