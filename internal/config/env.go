@@ -30,6 +30,10 @@ const (
 	EnvNatsWatchdogFailures      = "NATS_WATCHDOG_FAILURES"
 	EnvNatsWatchdogMaxRestarts   = "NATS_WATCHDOG_MAX_RESTARTS"
 	EnvNatsWatchdogRestartWindow = "NATS_WATCHDOG_RESTART_WINDOW"
+	EnvNatsShutdownTimeout       = "NATS_SHUTDOWN_TIMEOUT"
+	EnvNatsShutdownLameDuck      = "NATS_SHUTDOWN_LAME_DUCK"
+	EnvNatsJetStreamPurge        = "NATS_JETSTREAM_PURGE"
+	EnvNatsJetStreamPurgeGrace   = "NATS_JETSTREAM_PURGE_GRACE"
 	DefaultNatsConf              = "/etc/nats/config/server.conf"
 	DefaultNatsAccounts          = "/etc/nats/config/accounts.conf"
 	DefaultNatsTLSDir            = "/etc/nats/certs"
@@ -45,6 +49,8 @@ const (
 	DefaultWatchdogFailures      = 3
 	DefaultWatchdogMaxRestarts   = 3
 	DefaultWatchdogRestartWindow = 30 * time.Minute
+	DefaultShutdownTimeout       = 8 * time.Second
+	DefaultJetStreamPurgeGrace   = time.Hour
 )
 
 // GetNatsConf returns the server config file path from NATS_CONF, or DefaultNatsConf if unset.
@@ -273,6 +279,45 @@ func GetWatchdogMaxRestarts() int {
 // NATS_WATCHDOG_RESTART_WINDOW, or DefaultWatchdogRestartWindow if unset, invalid or not positive.
 func GetWatchdogRestartWindow() time.Duration {
 	return durationEnv(EnvNatsWatchdogRestartWindow, DefaultWatchdogRestartWindow, false)
+}
+
+// GetShutdownTimeout returns how long the wrapper waits for nats-server to exit after it
+// forwards SIGTERM or SIGINT, from NATS_SHUTDOWN_TIMEOUT, or DefaultShutdownTimeout if unset,
+// invalid or not positive. After that it sends SIGKILL.
+func GetShutdownTimeout() time.Duration {
+	return durationEnv(EnvNatsShutdownTimeout, DefaultShutdownTimeout, false)
+}
+
+// GetShutdownLameDuck reports whether the wrapper stops nats-server with lame duck mode
+// (SIGUSR2) instead of SIGTERM, from NATS_SHUTDOWN_LAME_DUCK. Default false.
+func GetShutdownLameDuck() bool {
+	return boolEnv(EnvNatsShutdownLameDuck, false)
+}
+
+// GetJetStreamPurge reports whether the wrapper purges the JetStream data of accounts that
+// are no longer in the resolver, from NATS_JETSTREAM_PURGE. Default true.
+func GetJetStreamPurge() bool {
+	return boolEnv(EnvNatsJetStreamPurge, true)
+}
+
+// GetJetStreamPurgeGrace returns how long an account must stay missing from the resolver
+// before its JetStream data is purged, from NATS_JETSTREAM_PURGE_GRACE, or
+// DefaultJetStreamPurgeGrace if unset or invalid. "0" or "0s" purges at once.
+func GetJetStreamPurgeGrace() time.Duration {
+	return durationEnv(EnvNatsJetStreamPurgeGrace, DefaultJetStreamPurgeGrace, true)
+}
+
+func boolEnv(key string, def bool) bool {
+	s := strings.TrimSpace(os.Getenv(key))
+	if s == "" {
+		return def
+	}
+	b, err := strconv.ParseBool(s)
+	if err != nil {
+		log.Printf("Invalid %s=%q, using %t", key, s, def) // #nosec G706 -- %q quotes and escapes the env value
+		return def
+	}
+	return b
 }
 
 func durationEnv(key string, def time.Duration, allowZero bool) time.Duration {

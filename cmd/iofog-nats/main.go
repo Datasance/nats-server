@@ -3,9 +3,14 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"log"
 	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/eclipse-iofog/nats-server/internal/claimspush"
@@ -22,6 +27,7 @@ const (
 	configWaitInterval   = time.Second
 	reconcileStartDelay  = 3 * time.Second
 	reconcileAfterReload = 3 * time.Second
+	reconcileInterval    = 10 * time.Minute
 	watchdogStartGrace   = 30 * time.Second
 	watchdogKillAfter    = 15 * time.Second
 )
@@ -56,45 +62,126 @@ func main() {
 	}
 
 	// Serialize JWT sync so startup and watcher never run SyncMountToJWT concurrently.
-	var jwtSyncMu sync.Mutex
+	// mountAccounts is the set of account JWTs in the mount after the last sync; an
+	// account that leaves it was removed by the Controller.
+	var (
+		jwtSyncMu     sync.Mutex
+		mountAccounts map[string]struct{}
+	)
+	// syncJWTs syncs the mount into the resolver dir and returns the accounts that left the
+	// mount since the last sync. An empty or unreadable mount changes nothing.
+	syncJWTs := func(when string) (removedAccounts []string) {
+		jwtSyncMu.Lock()
+		defer jwtSyncMu.Unlock()
+		copied, removed, err := jwtcopy.SyncMountToJWT(natsJWTMountDir, natsJWTDir)
+		if err != nil {
+			log.Printf("JWT sync %s failed: %v", when, err)
+			return nil
+		}
+		log.Printf("JWT sync %s: copied=%d removed=%d (mount=%s -> jwt=%s)", when, copied, removed, natsJWTMountDir, natsJWTDir)
+		names, err := jwtcopy.ListJWTNames(natsJWTMountDir)
+		if err != nil || len(names) == 0 {
+			return nil
+		}
+		now := make(map[string]struct{}, len(names))
+		for _, n := range names {
+			now[n] = struct{}{}
+		}
+		for n := range mountAccounts {
+			if _, ok := now[n]; !ok {
+				removedAccounts = append(removedAccounts, strings.TrimSuffix(n, ".jwt"))
+			}
+		}
+		mountAccounts = now
+		return removedAccounts
+	}
 	// Sync JWT mount dir to JWT dir before starting nats-server (so writable dir is populated).
 	if info, err := os.Stat(natsJWTMountDir); err == nil && info.IsDir() {
-		jwtSyncMu.Lock()
-		copied, removed, err := jwtcopy.SyncMountToJWT(natsJWTMountDir, natsJWTDir)
-		jwtSyncMu.Unlock()
-		if err != nil {
-			log.Printf("JWT sync at startup failed: %v", err)
-		} else {
-			log.Printf("JWT sync at startup: copied=%d removed=%d (mount=%s -> jwt=%s)", copied, removed, natsJWTMountDir, natsJWTDir)
-		}
+		syncJWTs("at startup")
 	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	server := new(nats.Server)
 	exitCh := make(chan error, 1)
+	// restartMu guards restartRequested, shuttingDown and lastStart, and is held while the
+	// child is started, so a shutdown signal never misses a child that is starting.
 	var (
 		restartMu        sync.Mutex
 		restartRequested bool
+		shuttingDown     bool
 		lastStart        time.Time
 	)
 
-	startServer := func() {
+	// startServerLocked starts nats-server; the caller holds restartMu.
+	startServerLocked := func() {
 		// Set before Start, so the watchdog never sees a running child with an old start time.
-		restartMu.Lock()
 		lastStart = time.Now()
-		restartMu.Unlock()
 		if err := server.Start(natsConf, exitCh); err != nil {
 			log.Fatalf("Failed to start NATS server: %v", err)
 		}
 	}
-	startServer()
+	// requestRestart stops nats-server so the exit loop starts it again. It does nothing
+	// while the wrapper shuts down or a restart is already under way.
+	requestRestart := func(reason string) {
+		restartMu.Lock()
+		defer restartMu.Unlock()
+		if shuttingDown || restartRequested {
+			return
+		}
+		log.Printf("Restarting nats-server: %s", reason)
+		restartRequested = true
+		if err := server.Stop(); err != nil {
+			log.Printf("Stop for restart after change: %v", err)
+			restartRequested = false
+		}
+	}
 
-	// One-time JetStream account reconciliation after startup (e.g. purge accounts removed while process was down).
+	// Forward SIGTERM and SIGINT (container stop) to nats-server, so it shuts down cleanly
+	// and the wrapper exits with its status. Registered before the child starts.
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	go handleShutdown(sigCh, server, cancel, func() int {
+		restartMu.Lock()
+		defer restartMu.Unlock()
+		shuttingDown = true
+		return server.PID()
+	})
+
+	restartMu.Lock()
+	if shuttingDown {
+		// A signal arrived before the first start.
+		restartMu.Unlock()
+		log.Print("Shutdown requested before nats-server started, exiting")
+		os.Exit(0)
+	}
+	startServerLocked()
+	restartMu.Unlock()
+
+	// JetStream account reconciliation: once after startup (accounts removed while the
+	// wrapper was down), after each JWT change, and every reconcileInterval so a purge
+	// grace period ends without another change.
+	reconciler := newReconciler(natsConf, natsJWTDir)
 	go func() {
-		time.Sleep(reconcileStartDelay)
-		runJetStreamReconcile(natsConf, natsJWTDir)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(reconcileStartDelay):
+		}
+		reconciler.Run(ctx, false)
+		t := time.NewTicker(reconcileInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				reconciler.Run(ctx, true)
+			}
+		}
 	}()
 
-	ctx := context.Background()
 	debounce := 500 * time.Millisecond
 
 	// Coalescer: multiple watchers report a cause; one debounced reload runs, with reconcile+claims push only when jwt was a cause.
@@ -133,34 +220,34 @@ func main() {
 					configHashMu.Unlock()
 				}
 			}
+			var removedAccounts []string
 			if causes["jwt"] {
-				jwtSyncMu.Lock()
-				copied, removed, err := jwtcopy.SyncMountToJWT(natsJWTMountDir, natsJWTDir)
-				jwtSyncMu.Unlock()
-				if err != nil {
-					log.Printf("JWT sync after mount dir change failed: %v", err)
-				} else {
-					log.Printf("JWT sync after change: copied=%d removed=%d", copied, removed)
-				}
+				removedAccounts = syncJWTs("after change")
+			}
+			restartMu.Lock()
+			stopping := shuttingDown
+			restartMu.Unlock()
+			if stopping {
+				return
 			}
 			// Leaf supports reload only for TLS cert changes; server supports full reload.
-			// For leaf with non-TLS changes (config, accounts, jwt, creds), SIGINT and restart so new config is loaded.
-			if config.GetNatsServerMode() != "leaf" || causes["tls"] {
+			// A leaf restarts for config, accounts and creds changes, and when an account JWT
+			// was removed: nats-server keeps a removed account loaded until it restarts.
+			leaf := config.GetNatsServerMode() == "leaf"
+			switch {
+			case leaf && (causes["config"] || causes["accounts"] || causes["creds"]):
+				requestRestart("config, accounts or creds changed")
+			case leaf && len(removedAccounts) > 0:
+				requestRestart("account removed: " + strings.Join(removedAccounts, ", "))
+			case !leaf || causes["tls"]:
 				if err := server.Reload(); err != nil {
 					log.Printf("Reload after change: %v", err)
-				}
-			} else if config.GetNatsServerMode() == "leaf" && (causes["config"] || causes["accounts"] || causes["creds"]) {
-				restartMu.Lock()
-				restartRequested = true
-				restartMu.Unlock()
-				if err := server.Stop(); err != nil {
-					log.Printf("Stop for restart after change: %v", err)
 				}
 			}
 			if causes["jwt"] {
 				go func() {
 					time.Sleep(reconcileAfterReload)
-					runJetStreamReconcile(natsConf, natsJWTDir)
+					reconciler.Run(ctx, false)
 					credsPath := config.GetNatsSysUserCredPath()
 					clientURL := config.GetNatsClientURL()
 					claimspush.PushAccountJWTs(ctx, natsJWTDir, clientURL, credsPath, 10*time.Second)
@@ -185,13 +272,16 @@ func main() {
 			restartMu.Lock()
 			defer restartMu.Unlock()
 			probedPID = server.PID()
-			return !restartRequested && probedPID != 0 && time.Since(lastStart) >= watchdogStartGrace
+			return !restartRequested && !shuttingDown && probedPID != 0 && time.Since(lastStart) >= watchdogStartGrace
 		}
 		onStall := func(lastErr error) {
 			pid := probedPID
 			restartMu.Lock()
 			defer restartMu.Unlock()
 			// Check, flag and signal in one step, so the main loop can't restart the child in between.
+			if shuttingDown {
+				return
+			}
 			if restartRequested || server.PID() != pid {
 				log.Print("Watchdog: nats-server is already restarting, not stopping it")
 				return
@@ -210,6 +300,7 @@ func main() {
 			// A child that doesn't exit after SIGQUIT (stuck in I/O, or a build that handles it) is killed.
 			time.AfterFunc(watchdogKillAfter, func() {
 				if server.PID() == pid {
+					log.Printf("Watchdog: nats-server did not exit %s after SIGQUIT", watchdogKillAfter)
 					if err := server.Kill(pid); err != nil {
 						log.Printf("Watchdog: %v", err)
 					}
@@ -246,22 +337,74 @@ func main() {
 	for {
 		err := <-exitCh
 		restartMu.Lock()
-		r := restartRequested
-		if r {
-			restartRequested = false
+		if shuttingDown {
+			code := exitCode(err)
+			if restartRequested {
+				// The child stopped for a restart we asked for, not because it failed.
+				code = 0
+			}
+			restartMu.Unlock()
+			log.Printf("NATS server stopped, wrapper exiting with status %d", code)
+			os.Exit(code)
 		}
-		restartMu.Unlock()
-		if r {
+		if restartRequested {
+			restartRequested = false
 			log.Print("NATS server stopped for restart, starting again")
-			startServer()
+			startServerLocked()
+			restartMu.Unlock()
 			continue
 		}
+		restartMu.Unlock()
 		if err != nil {
 			log.Printf("NATS server exited: %v", err)
 			os.Exit(1)
 		}
 		os.Exit(0)
 	}
+}
+
+// handleShutdown waits for SIGTERM or SIGINT, then marks the wrapper as shutting down
+// (begin returns the PID of the running child, or 0), stops the watchdog and the
+// reconciler, and asks nats-server to shut down. If nats-server is still running after
+// NATS_SHUTDOWN_TIMEOUT, or a second signal arrives, it sends SIGKILL. The exit loop in
+// main exits once the child is gone.
+func handleShutdown(sigCh <-chan os.Signal, server *nats.Server, cancel context.CancelFunc, begin func() int) {
+	sig := <-sigCh
+	pid := begin()
+	cancel()
+	timeout := config.GetShutdownTimeout()
+	log.Printf("Received %s, stopping nats-server (timeout %s)", sig, timeout)
+	if pid == 0 {
+		// Between a stop and the next start: the exit loop sees the flag and exits.
+		return
+	}
+	if err := server.Shutdown(pid, config.GetShutdownLameDuck()); err != nil {
+		log.Printf("Shutdown: %v", err)
+	}
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case sig := <-sigCh:
+		log.Printf("Received %s again, killing nats-server", sig)
+	case <-t.C:
+		log.Printf("ERROR: nats-server still running %s after the shutdown signal, killing it", timeout)
+	}
+	if err := server.Kill(pid); err != nil {
+		log.Printf("Shutdown: %v", err)
+	}
+}
+
+// exitCode maps the child's exit to the wrapper's exit status: 0 for a clean exit, the
+// child's status when it exited with one, and 1 otherwise (for example when killed).
+func exitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() > 0 {
+		return ee.ExitCode()
+	}
+	return 1
 }
 
 // fileSHA256 returns the SHA256 hash of the file at path, or an error if the file cannot be read.
@@ -273,39 +416,28 @@ func fileSHA256(path string) ([32]byte, error) {
 	return sha256.Sum256(data), nil
 }
 
-// runJetStreamReconcile computes accounts with JetStream data but not in the resolver, then purges each via the JetStream Account Purge API.
-// Logs reconciliation start/skip and per-account purge result, inline with existing log style.
-func runJetStreamReconcile(serverConfPath, jwtDir string) {
-	storeDir := config.GetJetStreamStoreDir(serverConfPath)
-	if storeDir == "" {
-		log.Print("ERROR: JetStream store dir not set or unreadable, skipping account purge reconciliation")
-		return
+// newReconciler builds the JetStream account reconciler from the environment.
+func newReconciler(serverConfPath, jwtDir string) *jspurge.Reconciler {
+	r := &jspurge.Reconciler{
+		StoreDir: func() string { return config.GetJetStreamStoreDir(serverConfPath) },
+		JWTDir:   jwtDir,
+		Enabled:  config.GetJetStreamPurge(),
+		Grace:    config.GetJetStreamPurgeGrace(),
+		// A long gap between checks (downtime, a clock jump) adds at most two intervals.
+		MaxStep: 2 * reconcileInterval,
 	}
-	accountsWithJS, err := jspurge.AccountsFromJetStreamStore(storeDir)
-	if err != nil {
-		log.Printf("ERROR: JetStream account reconciliation failed to list store: %v", err)
-		return
-	}
-	currentResolver, err := jspurge.AccountsFromJWTDir(jwtDir)
-	if err != nil {
-		log.Printf("ERROR: JetStream account reconciliation failed to list JWT dir: %v", err)
-		return
-	}
-	toPurge := jspurge.ToPurge(accountsWithJS, currentResolver)
 	credsPath := config.GetNatsSysUserCredPath()
-	clientURL := config.GetNatsClientURL()
-
-	log.Printf("JetStream account reconciliation: store_dir=%s, resolver_accounts=%d, to_purge=%d", storeDir, len(currentResolver), len(toPurge))
 	if credsPath == "" {
-		log.Print("NATS_SYS_USER_CRED_PATH unset, skipping purge API calls")
-		return
+		log.Printf("%s unset, JetStream data of removed accounts will not be purged", config.EnvNatsSysUserCredPath)
+		return r
 	}
-	ctx := context.Background()
-	for _, account := range toPurge {
-		if err := jspurge.PurgeAccount(ctx, clientURL, credsPath, account); err != nil {
-			log.Printf("ERROR: JetStream account purge failed for %s: %v", account, err)
-			continue
-		}
-		log.Printf("JetStream account purge initiated for %s", account)
+	clientURL := config.GetNatsClientURL()
+	r.ServerAccounts = func(ctx context.Context) (map[string]struct{}, error) {
+		return jspurge.ServerAccounts(ctx, clientURL, credsPath)
 	}
+	r.Purge = func(ctx context.Context, account string) error {
+		return jspurge.PurgeAccount(ctx, clientURL, credsPath, account)
+	}
+	log.Printf("JetStream purge: enabled=%t, grace=%s", r.Enabled, r.Grace)
+	return r
 }

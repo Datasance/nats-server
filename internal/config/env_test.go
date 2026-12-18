@@ -248,3 +248,57 @@ func TestWatchdogSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestShutdownSettings(t *testing.T) {
+	t.Setenv(EnvNatsShutdownTimeout, "")
+	t.Setenv(EnvNatsShutdownLameDuck, "")
+	if got := GetShutdownTimeout(); got != 8*time.Second {
+		t.Errorf("default timeout = %v, want 8s", got)
+	}
+	if GetShutdownLameDuck() {
+		t.Error("lame duck on by default, want off")
+	}
+	t.Setenv(EnvNatsShutdownTimeout, "3m")
+	t.Setenv(EnvNatsShutdownLameDuck, "true")
+	if got := GetShutdownTimeout(); got != 3*time.Minute {
+		t.Errorf("timeout = %v, want 3m", got)
+	}
+	if !GetShutdownLameDuck() {
+		t.Error("lame duck off, want on")
+	}
+	t.Setenv(EnvNatsShutdownTimeout, "0")
+	t.Setenv(EnvNatsShutdownLameDuck, "maybe")
+	if got := GetShutdownTimeout(); got != 8*time.Second {
+		t.Errorf("invalid timeout = %v, want 8s", got)
+	}
+	if GetShutdownLameDuck() {
+		t.Error("invalid lame duck value turned it on, want off")
+	}
+}
+
+func TestJetStreamPurgeSettings(t *testing.T) {
+	t.Setenv(EnvNatsJetStreamPurge, "")
+	t.Setenv(EnvNatsJetStreamPurgeGrace, "")
+	if !GetJetStreamPurge() {
+		t.Error("purge off by default, want on")
+	}
+	if got := GetJetStreamPurgeGrace(); got != time.Hour {
+		t.Errorf("default grace = %v, want 1h", got)
+	}
+	t.Setenv(EnvNatsJetStreamPurge, "false")
+	t.Setenv(EnvNatsJetStreamPurgeGrace, "0")
+	if GetJetStreamPurge() {
+		t.Error("purge on, want off")
+	}
+	if got := GetJetStreamPurgeGrace(); got != 0 {
+		t.Errorf("grace = %v, want 0 (purge at once)", got)
+	}
+	t.Setenv(EnvNatsJetStreamPurge, "nope")
+	t.Setenv(EnvNatsJetStreamPurgeGrace, "-1h")
+	if !GetJetStreamPurge() {
+		t.Error("invalid purge value turned it off, want on")
+	}
+	if got := GetJetStreamPurgeGrace(); got != time.Hour {
+		t.Errorf("invalid grace = %v, want 1h", got)
+	}
+}

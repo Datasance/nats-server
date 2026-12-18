@@ -31,8 +31,9 @@ This applies to the Kubernetes hub and to servers on Edgelet nodes.
 1. The Controller updates the JWT bundle ConfigMap: `iofog-nats-jwt-bundle` on the hub and on Edgelet servers, `nats-jwt-bundle-<node>` on a leaf.
 2. The JWT directory watcher reports `jwt`.
 3. The wrapper copies `*.jwt` into `/home/runner/nats/jwt` and deletes the files that are no longer in the mount.
-4. In `server` mode the wrapper sends `SIGHUP`. A leaf with no other cause gets no signal.
-5. Three seconds later the wrapper purges JetStream data of accounts that are on disk but no longer in the resolver, then pushes every remaining account JWT on `$SYS.REQ.CLAIMS.UPDATE`.
+4. In `server` mode the wrapper sends `SIGHUP`. A leaf restarts `nats-server` when an account left the mount since the last sync, because `nats-server` keeps a removed account loaded until it restarts; otherwise it gets no signal.
+5. Three seconds later the wrapper checks for JetStream data of accounts that are on disk but no longer in the resolver, then pushes every remaining account JWT on `$SYS.REQ.CLAIMS.UPDATE`.
+6. An account that `nats-server` doesn't hold either starts its grace period (`NATS_JETSTREAM_PURGE_GRACE`, default `1h`). The first check after the grace period purges its data. Checks run after each JWT change and every 10 minutes. If the account comes back first, its data stays.
 
 An empty bundle during an update doesn't delete resolver files.
 
@@ -52,12 +53,23 @@ A TLS-only change on the same leaf still uses `SIGHUP` and keeps the process.
 | `JWT sync at startup: copied=N removed=M` | The resolver directory was filled before `nats-server` started. |
 | `NATS server started with config ...` | `nats-server` is running. |
 | `Sent SIGHUP to nats-server for config reload` | `server` mode, or a TLS change on a leaf. |
+| `Restarting nats-server: <reason>` | A leaf restart: config, accounts or creds changed, or an account left the JWT mount (`account removed: <accounts>`). |
 | `Sent SIGINT to nats-server for graceful stop (restart)` | A leaf restart for a change other than TLS. |
 | `NATS server stopped for restart, starting again` | `nats-server` exited and the wrapper is starting it again. |
 | `JWT sync after change: copied=N removed=M` | The mount was copied after a JWT change. |
-| `JetStream account reconciliation: store_dir=... to_purge=N` | The purge pass listed the accounts. |
-| `NATS_SYS_USER_CRED_PATH unset, skipping purge API calls` | The purge listed the accounts and made no API calls. |
+| `JetStream purge: enabled=..., grace=...` | The purge settings at startup. |
+| `NATS_SYS_USER_CRED_PATH unset, JetStream data of removed accounts will not be purged` | The purge has no system user. |
+| `JetStream account reconciliation: store_dir=... without_jwt=N` | The purge check listed the accounts. A periodic check logs only when N isn't 0. |
+| `JetStream account <account> has no JWT, purging its data in <grace> unless it comes back` | The grace period started for this account. |
 | `JetStream account purge initiated for <account>` | The purge request succeeded. |
+| `JetStream purge is off: not purging ...` | `NATS_JETSTREAM_PURGE=false`. |
+| `ERROR: JetStream purge skipped, nats-server did not list its accounts: ...` | `$SYS.REQ.CLAIMS.LIST` failed. Nothing is purged until it answers. |
+| `ERROR: the nats-server resolver lists ..., but ... has no JWT file for it; not purging ...` | The resolver directory of `nats-server` isn't `NATS_JWT_DIR`. |
+| `ERROR: JetStream purge skipped, cannot use its state file: ...` | `.iofog-nats-purge-pending.json` is unreadable. Delete it to start the grace period again. |
+| `Received terminated, stopping nats-server (timeout ...)` | The wrapper got SIGTERM (or `interrupt` for SIGINT) and is shutting down. |
+| `Sent SIGTERM to nats-server for shutdown` | Shutdown signal sent (`SIGUSR2 (lame duck mode)` with `NATS_SHUTDOWN_LAME_DUCK=true`). |
+| `ERROR: nats-server still running ... after the shutdown signal, killing it` | `nats-server` didn't exit within `NATS_SHUTDOWN_TIMEOUT`. |
+| `NATS server stopped, wrapper exiting with status N` | Shutdown finished. |
 | `Claims update: pushed N account JWTs` | The claims push finished. |
 | `NATS_SSL_DIR is deprecated; use NATS_TLS_DIR instead` | The container uses the old TLS directory variable. |
 | `Watchdog: probing ... every ...` | The watchdog is on, with these settings. |
@@ -68,7 +80,8 @@ A TLS-only change on the same leaf still uses `SIGHUP` and keeps the process.
 | `Watchdog: nats-server responds again after N failed probe(s)` | A probe passed after failures; the count starts again. |
 | `Watchdog: nats-server not responding after N probes ...` | The watchdog restarts `nats-server`. A goroutine dump starting with `SIGQUIT: quit` follows. |
 | `Sent SIGQUIT to nats-server for a goroutine dump and restart` | The watchdog stopped `nats-server`. |
-| `Sent SIGKILL to nats-server, it did not exit after SIGQUIT` | The process didn't exit within 15 seconds of `SIGQUIT`. |
+| `Watchdog: nats-server did not exit 15s after SIGQUIT` | The watchdog sends `SIGKILL` next. |
+| `Sent SIGKILL to nats-server` | The process was killed after the watchdog or shutdown timeout. |
 | `ERROR: Watchdog: ... not restarting it again` | The restart limit was reached. `nats-server` still isn't responding and needs an operator. |
 
 ## Watchdog

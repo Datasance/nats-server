@@ -24,7 +24,7 @@ How the wrapper starts `nats-server`, watches those mounts, and applies changes 
 | `NATS_SSL_DIR`      | (deprecated fallback)     | Deprecated; used only when `NATS_TLS_DIR` is unset.                         |
 | `NATS_JWT_DIR`      | `/home/runner/nats/jwt`     | Writable directory for JWT assets used by nats-server resolver (server config must point here). Synced from `NATS_JWT_MOUNT_DIR` at startup and on change. |
 | `NATS_JWT_MOUNT_DIR`| `/tmp/nats/jwt`             | Read-only mount (e.g. K8s/ioFog) where account JWTs are placed. Watched for changes; contents are synced into `NATS_JWT_DIR` (copy and remove orphans) before reload. |
-| `NATS_SERVER_MODE`  | `server`                   | `server` (full reload on any change; reconcile + claims push on JWT) or `leaf` (SIGHUP only on TLS cert change; SIGINT+restart for config, accounts or creds changes; no signal for a JWT-only change; reconcile + claims push on JWT; full resolver). |
+| `NATS_SERVER_MODE`  | `server`                   | `server` (full reload on any change; reconcile + claims push on JWT) or `leaf` (SIGHUP only on TLS cert change; SIGINT+restart for config, accounts or creds changes and when an account JWT is removed; no signal for other JWT changes; reconcile + claims push on JWT; full resolver). |
 | `NATS_CREDS_DIR`    | `/etc/nats/creds/`          | Directory for creds files; watched for changes and triggers reload.         |
 | `NATS_SERVER_BIN`   | `/home/runner/bin/nats-server` | Path to the nats-server binary (override for local dev, e.g. `nats-server`). |
 | `NATS_MONITOR_PORT` | `8222`                    | HTTP monitoring port (nats-server `-m`). Set to `0` to disable.             |
@@ -36,6 +36,10 @@ How the wrapper starts `nats-server`, watches those mounts, and applies changes 
 | `NATS_WATCHDOG_FAILURES` | `3`                 | Failed probes in a row after which the watchdog restarts nats-server. |
 | `NATS_WATCHDOG_MAX_RESTARTS` | `3`             | Watchdog restarts allowed within `NATS_WATCHDOG_RESTART_WINDOW`. Past that, the watchdog logs an error and stops restarting. `0` means no limit. |
 | `NATS_WATCHDOG_RESTART_WINDOW` | `30m`         | Sliding window for `NATS_WATCHDOG_MAX_RESTARTS`. |
+| `NATS_SHUTDOWN_TIMEOUT` | `8s`                 | On SIGTERM or SIGINT, how long the wrapper waits for nats-server to exit before it sends SIGKILL. Keep it below the container stop timeout (Docker default `10s`, Kubernetes default `30s`). |
+| `NATS_SHUTDOWN_LAME_DUCK` | `false`            | `true` stops nats-server with lame duck mode (SIGUSR2) instead of SIGTERM. Raise `NATS_SHUTDOWN_TIMEOUT` above `lame_duck_duration` (nats-server default `2m`). |
+| `NATS_JETSTREAM_PURGE` | `true`                | `false` turns the JetStream account purge off; the wrapper then only logs accounts that have data but no JWT. |
+| `NATS_JETSTREAM_PURGE_GRACE` | `1h`            | How long an account must stay missing from the resolver before its JetStream data is purged. `0` purges at once. |
 
 The server config file may use **environment variable placeholders** (e.g. `$SERVER_NAME`, `$HUB_NAME`). NATS resolves these from the process environment; the wrapper preserves the container environment when starting nats-server so K8s/ioFog-injected vars are available.
 
@@ -47,15 +51,27 @@ The server config file may use **environment variable placeholders** (e.g. `$SER
 
 ## Reload behaviour
 
-The wrapper watches `NATS_CONF`, `NATS_ACCOUNTS` (if present), `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` (if present), and `NATS_CREDS_DIR` (directory watchers start only if paths exist). Before starting nats-server, and on each change to `NATS_JWT_MOUNT_DIR`, it syncs `*.jwt` files from the mount dir into `NATS_JWT_DIR` (copy and remove orphans so the JWT dir exactly mirrors the mount). It sends **SIGHUP** when appropriate: **server** mode on any change; **leaf** mode only when `NATS_TLS_DIR` (TLS certs) changes. In **leaf** mode, config, accounts, or creds changes trigger **SIGINT** stop and restart so new settings load. When the cause is JWT, after reload the wrapper runs JetStream account reconciliation and pushes account JWTs via `$SYS.REQ.CLAIMS.UPDATE` for both server and leaf (leaf uses full resolver).
+The wrapper watches `NATS_CONF`, `NATS_ACCOUNTS` (if present), `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` (if present), and `NATS_CREDS_DIR` (directory watchers start only if paths exist). Before starting nats-server, and on each change to `NATS_JWT_MOUNT_DIR`, it syncs `*.jwt` files from the mount dir into `NATS_JWT_DIR` (copy and remove orphans so the JWT dir exactly mirrors the mount). It sends **SIGHUP** when appropriate: **server** mode on any change; **leaf** mode only when `NATS_TLS_DIR` (TLS certs) changes. In **leaf** mode, config, accounts, or creds changes trigger **SIGINT** stop and restart so new settings load, and so does a JWT change that removes an account: nats-server keeps a removed account loaded until it restarts. When the cause is JWT, after reload the wrapper runs JetStream account reconciliation and pushes account JWTs via `$SYS.REQ.CLAIMS.UPDATE` for both server and leaf (leaf uses full resolver).
 
 ## Watchdog
 
 When `NATS_SYS_USER_CRED_PATH` is set, the wrapper checks every `NATS_WATCHDOG_INTERVAL` that nats-server still routes messages. A probe publishes to the probe connection's own subscription and waits for the message, then requests `$SYS.REQ.SERVER.<id>.CONNZ`. Failures count only after one probe has passed since nats-server started. After `NATS_WATCHDOG_FAILURES` failed probes in a row, the wrapper sends `SIGQUIT` to nats-server, which prints every goroutine stack to the log and exits, and starts it again. See [docs/operations.md](docs/operations.md#watchdog).
 
+## Shutdown
+
+The wrapper handles SIGTERM and SIGINT, for example from `docker stop` or a Kubernetes pod deletion. It stops the watchdog and any restart, sends SIGTERM to nats-server (or SIGUSR2 for lame duck mode when `NATS_SHUTDOWN_LAME_DUCK=true`), and exits with nats-server's exit status. If nats-server is still running after `NATS_SHUTDOWN_TIMEOUT`, or a second signal arrives, the wrapper sends SIGKILL and exits with status `1`.
+
 ## JetStream account purge (reconcile on account removal)
 
-When an account is removed from the JWT resolver directory, NATS no longer accepts that account but JetStream may still hold its data. The wrapper reconciles accounts that have JetStream data on disk (subdirectories under the JetStream store directory) with the current resolver accounts (`NATS_JWT_DIR`). Any account that has a JetStream directory but is no longer in the resolver is purged via the JetStream Account Purge API (`$JS.API.ACCOUNT.PURGE.{account}`) using system account credentials. This runs once after startup (after a short delay) and again after each JWT directory change (after reload). No snapshot file is used; behaviour is consistent across reboots. Set `NATS_SYS_USER_CRED_PATH` (and optionally `NATS_JETSTREAM_STORE_DIR` or rely on parsing from server config) to enable purge; if unset, reconciliation still runs but purge API calls are skipped.
+When an account is removed from the JWT resolver directory, NATS no longer accepts that account but JetStream may still hold its data. The wrapper compares the accounts that have JetStream data on disk (subdirectories under the JetStream store directory) with the resolver accounts (`NATS_JWT_DIR`). It purges an account through the JetStream Account Purge API (`$JS.API.ACCOUNT.PURGE.{account}`), with the system account credentials, only when:
+
+- the account has a JetStream directory but no JWT file in `NATS_JWT_DIR`;
+- the running nats-server's resolver doesn't list it either (`$SYS.REQ.CLAIMS.LIST`), so a wrong `NATS_JWT_DIR` never causes a purge;
+- the account has been missing for at least `NATS_JETSTREAM_PURGE_GRACE` (default `1h`). The missing time is counted between checks and kept in `.iofog-nats-purge-pending.json` in the JetStream store directory, so it survives restarts. A gap between two checks adds at most 20 minutes, so downtime or a wall clock that jumps forward never shortens the grace period. An account that comes back within the grace period keeps its data.
+
+A removed account can stay loaded in a `server`-mode nats-server, which reloads with SIGHUP. Its streams are still purged after the grace period.
+
+The check runs once after startup, after each JWT change, and every 10 minutes. Any doubt skips the purge and logs an error: no answer from nats-server, or an unreadable state file (delete the file to start the grace period again). `$SYS.REQ.CLAIMS.LIST` needs the `full` or `cache` resolver. Set `NATS_SYS_USER_CRED_PATH` (and optionally `NATS_JETSTREAM_STORE_DIR`, or rely on parsing from the server config) to enable the purge; `NATS_JETSTREAM_PURGE=false` turns it off.
 
 ## Container image
 

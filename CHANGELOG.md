@@ -11,7 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Watchdog**: the wrapper restarts `nats-server` when it stays up but stops routing messages. Every `NATS_WATCHDOG_INTERVAL` (default `30s`) it publishes to its own subscription and requests `$SYS.REQ.SERVER.<id>.CONNZ`, each within `NATS_WATCHDOG_TIMEOUT` (default `10s`). Failures count only after one probe has passed since the start. After `NATS_WATCHDOG_FAILURES` (default `3`) failed probes in a row it sends `SIGQUIT`, so `nats-server` logs every goroutine stack before it exits (`SIGKILL` 15 seconds later if it hasn't), and starts it again. At most `NATS_WATCHDOG_MAX_RESTARTS` (default `3`) watchdog restarts happen within `NATS_WATCHDOG_RESTART_WINDOW` (default `30m`); past that it logs an error and stops restarting. Needs `NATS_SYS_USER_CRED_PATH`; `NATS_WATCHDOG_INTERVAL=0` turns it off.
 
+- **Clean shutdown**: the wrapper handles SIGTERM and SIGINT. It stops the watchdog and restarts, sends SIGTERM to `nats-server` (SIGUSR2 for lame duck mode with `NATS_SHUTDOWN_LAME_DUCK=true`) and exits with its exit status. After `NATS_SHUTDOWN_TIMEOUT` (default `8s`), or on a second signal, it sends SIGKILL. Before, the wrapper was killed and `nats-server` got no shutdown.
+
 - **Signed images with SBOM and provenance**: the release workflow attaches a BuildKit SBOM and SLSA provenance attestation to each pushed image and signs the published manifest with keyless cosign. Verify with `cosign verify <image>@<digest> --certificate-identity-regexp '^https://github.com/<owner>/nats-server/' --certificate-oidc-issuer https://token.actions.githubusercontent.com`.
+
+### Changed
+
+- **JetStream account purge waits for a grace period**: an account's JetStream data is purged only after the account has been missing from the resolver for `NATS_JETSTREAM_PURGE_GRACE` (default `1h`; `0` keeps the old immediate purge), and only when the running `nats-server`'s resolver doesn't list it either (`$SYS.REQ.CLAIMS.LIST`). The missing time is counted between checks, at most 20 minutes per gap, and kept in `.iofog-nats-purge-pending.json` in the JetStream store directory, so downtime or a wall clock that jumps never shortens the grace period. The check also runs every 10 minutes. `NATS_JETSTREAM_PURGE=false` turns the purge off. Before, a JWT that was missing for one sync, or a resolver directory that differed from `NATS_JWT_DIR`, purged the account's streams at once.
+- **Leaf restarts when an account is removed**: in `leaf` mode a JWT change that removes an account from the mount restarts `nats-server`, which otherwise keeps the removed account loaded. When a leaf change includes both a TLS change and a config, accounts or creds change, the wrapper now restarts instead of sending only SIGHUP.
 
 ### Fixed
 
