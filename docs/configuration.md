@@ -43,10 +43,11 @@ The wrapper passes its whole environment to `nats-server`. Other variables, such
 
 Most variables are read once, at startup. These are read again when the wrapper handles a change:
 
-- `NATS_SERVER_MODE`, when the wrapper chooses between `SIGHUP` and a restart
+- `NATS_SERVER_MODE`, when the wrapper handles a change
 - `NATS_SYS_USER_CRED_PATH`, `NATS_CREDS_DIR` and `NATS_CLIENT_URL`, for each claims push (the purge reads them once, at startup)
 - `NATS_JETSTREAM_STORE_DIR`, for each purge check
-- `NATS_SERVER_BIN` and `NATS_MONITOR_PORT`, each time a leaf restarts `nats-server`
+- `NATS_SERVER_BIN` and `NATS_MONITOR_PORT`, for each config check and each restart of `nats-server`
+- `NATS_SYS_USER_CRED_PATH` and `NATS_CLIENT_URL`, for each reload request
 
 ## Child process
 

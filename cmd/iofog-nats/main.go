@@ -52,15 +52,6 @@ func main() {
 		time.Sleep(configWaitInterval)
 	}
 
-	// Store initial config file hash so we only reload/restart when content actually changes (e.g. avoid ConfigMap re-render with same content).
-	var (
-		configHashMu   sync.Mutex
-		lastConfigHash [32]byte
-	)
-	if h, err := fileSHA256(natsConf); err == nil {
-		lastConfigHash = h
-	}
-
 	// Serialize JWT sync so startup and watcher never run SyncMountToJWT concurrently.
 	// mountAccounts is the set of account JWTs in the mount after the last sync; an
 	// account that leaves it was removed by the Controller.
@@ -104,6 +95,7 @@ func main() {
 	defer cancel()
 
 	server := new(nats.Server)
+	applier := newConfigApplier(natsConf, natsAccounts, server)
 	exitCh := make(chan error, 1)
 	// restartMu guards restartRequested, shuttingDown and lastStart, and is held while the
 	// child is started, so a shutdown signal never misses a child that is starting.
@@ -118,17 +110,21 @@ func main() {
 	startServerLocked := func() {
 		// Set before Start, so the watchdog never sees a running child with an old start time.
 		lastStart = time.Now()
-		if err := server.Start(natsConf, exitCh); err != nil {
+		conf, workDir := applier.startConfig(ctx)
+		if err := server.Start(conf, workDir, exitCh); err != nil {
 			log.Fatalf("Failed to start NATS server: %v", err)
 		}
 	}
 	// requestRestart stops nats-server so the exit loop starts it again. It does nothing
 	// while the wrapper shuts down or a restart is already under way.
-	requestRestart := func(reason string) {
+	requestRestart := func(reason string) bool {
 		restartMu.Lock()
 		defer restartMu.Unlock()
-		if shuttingDown || restartRequested {
-			return
+		if shuttingDown {
+			return false
+		}
+		if restartRequested {
+			return true
 		}
 		log.Printf("Restarting nats-server: %s", reason)
 		restartRequested = true
@@ -136,7 +132,9 @@ func main() {
 			log.Printf("Stop for restart after change: %v", err)
 			restartRequested = false
 		}
+		return restartRequested
 	}
+	applier.requestRestart = requestRestart
 
 	// Forward SIGTERM and SIGINT (container stop) to nats-server, so it shuts down cleanly
 	// and the wrapper exits with its status. Registered before the child starts.
@@ -207,18 +205,9 @@ func main() {
 			coalescerTimer = nil
 			coalescerMu.Unlock()
 			// Only treat config as changed if file content actually changed (avoids unnecessary reload/restart on ConfigMap re-render).
-			if causes["config"] {
-				if h, err := fileSHA256(natsConf); err != nil {
-					// Read failed; assume changed so we still react
-				} else {
-					configHashMu.Lock()
-					if h == lastConfigHash {
-						causes["config"] = false
-					} else {
-						lastConfigHash = h
-					}
-					configHashMu.Unlock()
-				}
+			if causes["config"] || causes["accounts"] {
+				changed := applier.changed()
+				causes["config"], causes["accounts"] = changed, changed
 			}
 			var removedAccounts []string
 			if causes["jwt"] {
@@ -230,19 +219,27 @@ func main() {
 			if stopping {
 				return
 			}
-			// Leaf supports reload only for TLS cert changes; server supports full reload.
-			// A leaf restarts for config, accounts and creds changes, and when an account JWT
-			// was removed: nats-server keeps a removed account loaded until it restarts.
+			// A config or accounts change is checked against the loaded config and then
+			// reloaded, restarted or, when invalid, not applied. A leaf also restarts when an
+			// account left the JWT mount: nats-server keeps a removed account loaded until it
+			// restarts. TLS files are reloaded with SIGHUP unless a reload or restart already
+			// loaded them. nats-server reads credentials files at each connect, so a creds
+			// change needs no signal.
 			leaf := config.GetNatsServerMode() == "leaf"
-			switch {
-			case leaf && (causes["config"] || causes["accounts"] || causes["creds"]):
-				requestRestart("config, accounts or creds changed")
-			case leaf && len(removedAccounts) > 0:
-				requestRestart("account removed: " + strings.Join(removedAccounts, ", "))
-			case !leaf || causes["tls"]:
+			applied := false
+			if causes["config"] || causes["accounts"] {
+				applied = applier.apply(ctx, leaf)
+			}
+			if leaf && len(removedAccounts) > 0 {
+				applied = requestRestart("account removed: "+strings.Join(removedAccounts, ", ")) || applied
+			}
+			if !applied && (causes["tls"] || (!leaf && causes["jwt"])) {
 				if err := server.Reload(); err != nil {
 					log.Printf("Reload after change: %v", err)
 				}
+			}
+			if causes["creds"] && !causes["config"] && !causes["accounts"] && !causes["tls"] && !causes["jwt"] {
+				log.Print("Credentials changed: nats-server reads them at the next connect, no reload needed")
 			}
 			if causes["jwt"] {
 				go func() {

@@ -1,6 +1,6 @@
 ---
 title: NATS reload
-description: How iofog-nats starts nats-server, which paths it watches, and how it chooses between SIGHUP, a restart and a JWT sync for each change.
+description: How iofog-nats starts nats-server, which paths it watches, and how it checks each config change and chooses between a reload, a restart and leaving the running config in place.
 audience: operator
 ---
 
@@ -12,9 +12,9 @@ This page describes how `iofog-nats` starts `nats-server`, which files it watche
 
 1. Read the `NATS_*` settings from the environment. See [NATS configuration](configuration.md).
 2. Wait until `NATS_CONF` exists. The wrapper checks once a second, up to 30 times, which covers a volume that isn't visible yet when the process starts. If the file is still missing, the process exits.
-3. Hash `NATS_CONF` with SHA-256. Later config changes are compared with this hash.
+3. Hash every file in the directory of `NATS_CONF`, and `NATS_ACCOUNTS` if it lives elsewhere, with SHA-256. Later changes are compared with this hash.
 4. If `NATS_JWT_MOUNT_DIR` is a directory, copy its `*.jwt` files into `NATS_JWT_DIR`. See [JWT sync](accounts.md#jwt-sync). A sync error is logged and startup continues.
-5. Start `nats-server`.
+5. Copy the config directory to a private snapshot, then start `nats-server`. The snapshot is the config the running server loaded. It is copied again at each start and after each confirmed reload.
 6. After 3 seconds, run the JetStream account purge check, then every 10 minutes. See [JetStream account purge](accounts.md#jetstream-account-purge).
 7. Start the watchers for the paths that exist at this point.
 
@@ -34,7 +34,7 @@ The wrapper watches with `fsnotify`. Each watcher debounces events for 500 milli
 
 The directory watcher doesn't go deeper than one level of folders. A folder created directly under the watched directory while the process runs is added to the watch. Rename and chmod events don't count.
 
-Kubernetes updates a ConfigMap volume by swapping the `..data` link, so `server.conf` itself gets no event. The file watcher also counts a Create on `..data` in the same directory. In leaf mode, the content hash then decides whether `server.conf` really changed (see below). The accounts watcher also counts `..data` and has no hash check, so a leaf whose `NATS_ACCOUNTS` file is in the same ConfigMap volume restarts on every update of that ConfigMap.
+Kubernetes updates a ConfigMap volume by swapping the `..data` link, so `server.conf` itself gets no event. The file watcher also counts a Create on `..data` in the same directory. The content hash then decides whether `server.conf` or `NATS_ACCOUNTS` really changed (see below).
 
 This needs `NATS_CONF` at the root of the volume, because `..data` sits there. Kubernetes never updates a ConfigMap mounted with `subPath`, so no event arrives; restart the pod instead.
 
@@ -42,13 +42,13 @@ The Controller and the operator don't mount `accounts.conf`. Account state lives
 
 ### Config content hash
 
-When `config` is one of the causes, the wrapper hashes `NATS_CONF` again:
+When `config` or `accounts` is one of the causes, the wrapper hashes the config again: the names and content of every file in the directory of `NATS_CONF` and its folders, except names that start with a dot, plus `NATS_ACCOUNTS` if it lives elsewhere.
 
-- Same hash as last time: `config` is dropped for this round.
-- Different hash: the wrapper stores the new hash and keeps `config`.
-- The file can't be read: `config` stays.
+- Same hash as last time: both causes are dropped for this round.
+- Different hash: the wrapper stores the new hash and keeps the causes.
+- The config can't be read: the causes stay.
 
-This only changes what a leaf does. In `server` mode the wrapper still sends `SIGHUP`, even when the only cause was a config file with the same content. The hash keeps a leaf from restarting when a ConfigMap is written again with identical bytes.
+A ConfigMap written again with identical bytes therefore changes nothing, and a ConfigMap update that changes only an included file still counts. Outside a ConfigMap volume, writing an included file alone sends no event; the change is picked up with the next event on `NATS_CONF`.
 
 ## How a change is applied
 
@@ -56,18 +56,51 @@ All watchers report to one collector. Causes that arrive within its 500-millisec
 
 1. Applies the config hash rule.
 2. If `jwt` is a cause, syncs the mount into `NATS_JWT_DIR` before any signal.
-3. Sends `SIGHUP`, restarts the child or does nothing, from the table that follows.
+3. Checks a config change, then reloads, restarts the child or does nothing, from the table that follows.
 4. If `jwt` is a cause, waits 3 seconds in the background, then runs the JetStream account purge and pushes the account claims. This doesn't hold up the next change.
 
 The wrapper reads `NATS_SERVER_MODE` again at this point. `leaf` selects the leaf rules. Any other value selects the server rules.
 
+The first row that matches applies:
+
 | Mode | Causes | What the wrapper does |
 | --- | --- | --- |
-| `server` | Any, including only an unchanged config file | Sends `SIGHUP`. `nats-server` reloads the config, the TLS files and the resolver directory. |
-| `leaf` | `config`, `accounts` or `creds`, with or without other causes | Sends `SIGINT`, waits for `nats-server` to exit, then starts it again with the same config path. The restart also loads new TLS files. |
-| `leaf` | `jwt`, and an account left the mount | Restarts `nats-server` the same way, because it keeps a removed account loaded until it restarts. |
-| `leaf` | `tls`, with no restart from the rows above | Sends `SIGHUP`. A leaf reloads TLS certificates in place. |
+| Both | `config` or `accounts` | Runs the [config check](#config-check) and applies its result. A reload or restart also loads new TLS files. |
+| `leaf` | `jwt`, and an account left the mount | Restarts `nats-server`, because it keeps a removed account loaded until it restarts. |
+| Both | `tls` | Sends `SIGHUP`. `nats-server` reloads the TLS files in place. |
+| `server` | `jwt` | Sends `SIGHUP`. |
 | `leaf` | `jwt` only, no account removed | Sends no signal. The JWT files are already copied, and the claims push 3 seconds later tells the running server about them. |
+| Both | `creds` only | Sends no signal. `nats-server` reads a credentials file each time it connects, so a leaf remote uses new credentials at its next connection. |
+
+### Config check
+
+The wrapper asks the `nats-server` binary whether the running server can reload the new config, comparing it with the snapshot of the loaded config:
+
+```text
+nats-server -c <snapshot>/server.conf -m <NATS_MONITOR_PORT> -t --test_reload <NATS_CONF>
+```
+
+| Check result | What the wrapper does |
+| --- | --- |
+| Exit `0` and `can be reloaded` | Reloads (see below). |
+| Exit `3`: restart needed | Restarts `nats-server`. |
+| Exit `1` | Validates the new config alone (`nats-server -c <NATS_CONF> -t`). If it is invalid, the wrapper logs an error and changes nothing: `nats-server` keeps running with the loaded config, and the next change is checked against the same snapshot. If it is valid, the snapshot no longer loads (for example a certificate file that the same update removed), and the change is applied as unchecked. |
+| No result (no snapshot, the check didn't run, or a `nats-server` without `--test_reload`, which prints its usage) | Validates the new config alone the same way, then applies it as unchecked. |
+
+To reload, the wrapper sends `$SYS.REQ.SERVER.<id>.RELOAD` with the system user. The server returns the reload result:
+
+- Success: the wrapper logs `Config reloaded` and saves the snapshot.
+- The change needs a restart: the wrapper restarts `nats-server`.
+- Another error, such as a missing certificate file: the wrapper logs an error and `nats-server` keeps the loaded config.
+- No answer, or `NATS_SYS_USER_CRED_PATH` is unset: for an unchecked change on a leaf, the wrapper restarts. Otherwise it sends `SIGHUP`, then waits up to 5 seconds for `config_load_time` in `/varz` to move. Only then does it save the snapshot; if it doesn't move, it logs an error. Without the monitoring port the reload can't be confirmed, and the snapshot stays as it was.
+
+`NATS_CLIENT_URL` must reach the local server. When the monitoring port is on, the wrapper compares the server ID with `/varz` and doesn't ask another server.
+
+### Restart while the config is invalid
+
+Before each start, the wrapper validates `NATS_CONF`. If it is invalid and a snapshot exists (for example the watchdog restarts the server after an invalid config arrived), the wrapper starts `nats-server` from the snapshot, with the config directory as its working directory, and logs an error. The next valid config change restarts `nats-server` from `NATS_CONF` again.
+
+Since nats-server v2.14, a leaf reloads added, removed and changed leaf remotes; a changed remote is removed and added again. Changes that still need a restart include `server_name`, ports, `system_account`, the JetStream store directory, domain and encryption, the resolver type and directory, and leaf node listener settings. The check covers the config file and the files it includes from the same directory; it skips what depends on the running server, which is why the reload request still reports its result.
 
 The handler sends nothing once the wrapper is shutting down. See [Child process](configuration.md#child-process).
 
@@ -80,6 +113,7 @@ For a restart, the wrapper sets a flag, sends `SIGINT` and waits for the child t
 | Behaviour | File |
 | --- | --- |
 | Startup, collector, signal choice, purge trigger | `cmd/iofog-nats/main.go` |
+| Config check, snapshot, reload request | `internal/reload/reload.go` |
 | Environment defaults | `internal/config/env.go` |
 | File watcher | `internal/watch/config.go` |
 | Directory watcher | `internal/watch/dir.go` |
