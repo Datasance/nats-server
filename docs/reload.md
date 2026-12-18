@@ -15,7 +15,7 @@ This page describes how `iofog-nats` starts `nats-server`, which files it watche
 3. Hash `NATS_CONF` with SHA-256. Later config changes are compared with this hash.
 4. If `NATS_JWT_MOUNT_DIR` is a directory, copy its `*.jwt` files into `NATS_JWT_DIR`. See [JWT sync](accounts.md#jwt-sync). A sync error is logged and startup continues.
 5. Start `nats-server`.
-6. After 3 seconds, run the JetStream account purge once. See [JetStream account purge](accounts.md#jetstream-account-purge).
+6. After 3 seconds, run the JetStream account purge check, then every 10 minutes. See [JetStream account purge](accounts.md#jetstream-account-purge).
 7. Start the watchers for the paths that exist at this point.
 
 A watcher doesn't start later if its path appears after startup. `NATS_ACCOUNTS`, `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` and `NATS_CREDS_DIR` are watched only when they exist at startup. The server config is always watched, because the wrapper waits for it.
@@ -64,11 +64,12 @@ The wrapper reads `NATS_SERVER_MODE` again at this point. `leaf` selects the lea
 | Mode | Causes | What the wrapper does |
 | --- | --- | --- |
 | `server` | Any, including only an unchanged config file | Sends `SIGHUP`. `nats-server` reloads the config, the TLS files and the resolver directory. |
-| `leaf` | `tls`, with or without other causes | Sends `SIGHUP` only. A leaf reloads TLS certificates in place. |
-| `leaf` | `config`, `accounts` or `creds`, without `tls` | Sends `SIGINT`, waits for `nats-server` to exit, then starts it again with the same config path. |
-| `leaf` | `jwt` only | Sends no signal. The JWT files are already copied, and the claims push 3 seconds later tells the running server about them. |
+| `leaf` | `config`, `accounts` or `creds`, with or without other causes | Sends `SIGINT`, waits for `nats-server` to exit, then starts it again with the same config path. The restart also loads new TLS files. |
+| `leaf` | `jwt`, and an account left the mount | Restarts `nats-server` the same way, because it keeps a removed account loaded until it restarts. |
+| `leaf` | `tls`, with no restart from the rows above | Sends `SIGHUP`. A leaf reloads TLS certificates in place. |
+| `leaf` | `jwt` only, no account removed | Sends no signal. The JWT files are already copied, and the claims push 3 seconds later tells the running server about them. |
 
-When a leaf gets a TLS change and a config change in the same window, it only sends `SIGHUP`. The config change isn't applied until a later window without a TLS change restarts the process.
+The handler sends nothing once the wrapper is shutting down. See [Child process](configuration.md#child-process).
 
 Signals go to the child process, not to the wrapper. A failed signal is logged and the wrapper keeps running.
 
