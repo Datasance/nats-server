@@ -1,28 +1,61 @@
 ---
 title: NATS accounts
-description: How iofog-nats copies account JWTs into the resolver directory, purges JetStream data of removed accounts and pushes account claims to nats-server.
+description: How iofog-nats prepares the resolver directory, sends account JWTs and delete claims to nats-server, and purges JetStream data of removed accounts.
 audience: operator
 ---
 
 # NATS accounts
 
-Account state in a NATS deployment lives in JWT files. This page describes the three things `iofog-nats` does with them: it copies them into the resolver directory, purges JetStream data of removed accounts and pushes the claims to the running server.
+Account state in a NATS deployment lives in JWT files. This page describes what `iofog-nats` does with them: it hands account JWTs and delete claims to `nats-server`, and it purges JetStream data of removed accounts.
 
-## JWT sync
+## The JWT mount
 
-`NATS_JWT_MOUNT_DIR` is the platform's mount: a ConfigMap volume on Kubernetes, a Controller volume mapping on an Edgelet node. `nats-server` uses `NATS_JWT_DIR` (`/home/runner/nats/jwt`) as `resolver.dir`. That is a normal directory in the image, owned by `runner`. The sync makes the writable directory match the mount:
+`NATS_JWT_MOUNT_DIR` is the platform's mount: a ConfigMap volume on Kubernetes, a Controller volume mapping on an Edgelet node. It holds two kinds of files, directly in the mount:
 
-1. If the two paths are the same, do nothing.
-2. If the mount directory is missing, do nothing.
-3. List the `*.jwt` files directly in the mount. Skip folders, and skip names that end in `.delete` (the `*.jwt.delete` marker of a resolver with `allow_delete`).
-4. If the list is empty, do nothing. Files already in `NATS_JWT_DIR` stay. A ConfigMap that is briefly empty during an update doesn't delete every account.
-5. Otherwise, create `NATS_JWT_DIR` (mode `0755`) if needed, and copy each `*.jwt` file over the target, flushed to disk. Then delete the `*.jwt` files in the target that aren't in the mount. `*.jwt.delete` files in the target stay.
+| File | Content |
+| --- | --- |
+| `<account>.jwt` | The account JWT, signed by the operator. |
+| `<account>.delete-claim` | An operator-signed delete claim for that account: a generic JWT whose subject is the operator and whose `nats.accounts` list names the account. It is the request that `nsc push --prune` sends. A claim whose list doesn't name the account in its file name is logged and ignored. A claim deletes every account it lists, and counts only while it is valid (`nbf`, `exp`). |
 
-The sync copies file content only and never renames the directory, so `NATS_JWT_DIR` can itself be a volume.
+Other files, folders and names that start with `.` are ignored. A mount that is missing, unreadable or holds no `*.jwt` file changes nothing, so a ConfigMap that is briefly empty during an update doesn't remove every account.
 
-The sync runs once at startup, before `nats-server` starts, so the resolver directory is full when the server first listens. After that it runs only when the JWT watcher reports a change, and before the wrapper sends a signal. See [NATS reload](reload.md#how-a-change-is-applied).
+`nats-server` uses `NATS_JWT_DIR` (`/home/runner/nats/jwt`) as `resolver.dir`. That is a normal directory in the image, owned by `runner`.
 
-After each sync the wrapper compares the account files in the mount with those of the previous sync. An account that left the mount was removed. `nats-server` keeps a removed account loaded until it restarts, so a leaf restarts `nats-server` then. Files in `NATS_JWT_DIR` that never came from the mount don't count, and an empty mount changes nothing.
+## Before nats-server starts
+
+Before each start of `nats-server` (the first start, a restart after a config change, a watchdog restart), the wrapper makes `NATS_JWT_DIR` match the mount, with the rules `nats-server` uses itself:
+
+1. If the two paths are the same, or the mount changes nothing (see above), do nothing.
+2. Write each account JWT of the mount, flushed to disk, unless:
+   - a delete claim in the mount, or a tombstone `<account>.jwt.deleted` in `NATS_JWT_DIR`, was issued at or after the JWT (`iat`). The account was deleted, and its JWT file is removed instead;
+   - `NATS_JWT_DIR` holds a newer JWT for the account. The newer one stays, and the wrapper logs it.
+3. Remove the `*.jwt` files of accounts that aren't in the mount. Tombstones (`*.jwt.deleted`) stay.
+
+The wrapper writes file content only and never renames the directory, so `NATS_JWT_DIR` can itself be a volume.
+
+## While nats-server runs
+
+Once `nats-server` runs, the wrapper never writes to `NATS_JWT_DIR`. It sends the changes to the server as the system user, like `nsc push`, and checks every answer:
+
+| Change in the mount | Request | Answer |
+| --- | --- | --- |
+| A new or changed `<account>.jwt` | `$SYS.REQ.CLAIMS.UPDATE` with the JWT | Success is logged. A refusal is logged as an error and not sent again until the file changes; for example `nats-server` refuses a JWT older than the one it holds, or one issued before the account was deleted. |
+| A new or changed `<account>.delete-claim` | `$SYS.REQ.CLAIMS.DELETE` with the claim | Success: `nats-server` disconnects the account's clients and leaf connections, stops its JetStream, and keeps a tombstone `<account>.jwt.deleted`. A JWT issued later re-creates the account; the wrapper logs that the delete was ignored. |
+
+A JWT that a delete claim in the mount covers is not sent. A request without an answer (the server is restarting, a timeout) is sent again at the next sync; after the first such request the rest of the sync waits too.
+
+The wrapper syncs 3 seconds after startup (this sends the delete claims of the mount), after each change the JWT watcher reports, and every minute. Syncs never overlap. Each needs `NATS_SYS_USER_CRED_PATH`; without it, changes reach `nats-server` only at its next start.
+
+Native deletion needs `resolver { allow_delete: true }` in the server config. Don't set `hard_delete: true`: without the tombstone, an old JWT pushed again brings the deleted account back. `allow_delete` can't be changed by a reload; `nats-server -t --test_reload` asks for a restart, and the wrapper restarts `nats-server`.
+
+### When a leaf still restarts
+
+In `leaf` mode the wrapper restarts `nats-server` when the server would keep an account that the mount no longer has:
+
+- an account JWT left the mount with no delete claim for it, and no tombstone covers it. This is what a control plane that sends no delete claims does;
+- `nats-server` refused a delete claim (for example the resolver has `allow_delete: false`, or the claim isn't signed by a trusted operator), or `NATS_SYS_USER_CRED_PATH` is empty so the claim can't be sent. A claim refused as not valid yet is sent again at each sync instead.
+
+The restart prepares `NATS_JWT_DIR` first (see above), so the account is gone after it. The wrapper asks for one restart per change; it doesn't repeat the request for the same account. In `server` mode the wrapper logs the account instead; a server must run with `allow_delete: true` to unload a deleted account without a restart.
 
 ## JetStream account purge
 
@@ -31,14 +64,15 @@ Removing an account's JWT stops new traffic for that account, but its JetStream 
 The wrapper finds the store directory in this order:
 
 1. `NATS_JETSTREAM_STORE_DIR`, if set. A relative path is joined to the directory of the server config.
-2. Otherwise `store_dir` from the server config: the first `store_dir:` line inside a `jetstream { ... }` block. A relative value is joined the same way. Comment lines are skipped. The parser reads line by line and expects the `store_dir:` form.
+2. Otherwise the store directory the running server reports in `/varz` (`jetstream.config.store_dir`, without the `jetstream` folder that `nats-server` adds), on `NATS_MONITOR_PORT`.
+3. Otherwise `store_dir` at the top level of a `jetstream { ... }` block in the server config. Block and one-line forms, `:`, `=` or a space as separator, quoted values and `#` or `//` comments work. Include files and `$VARIABLES` aren't followed. A relative value is joined to the directory of the server config.
 
-If neither gives a value, the wrapper logs an error and skips the purge.
+If none of these gives a value, the wrapper logs an error and skips the purge.
 
 | List | Source |
 | --- | --- |
 | Accounts with data | The folder names directly under `<store_dir>/jetstream`. A missing folder gives an empty list. |
-| Resolver accounts | The `*.jwt` file names in `NATS_JWT_DIR`, without the suffix. `*.jwt.delete` is ignored. |
+| Resolver accounts | The `*.jwt` file names in `NATS_JWT_DIR`, without the suffix. Tombstones (`*.jwt.deleted`) don't count, so the data of a natively deleted account is purged after the grace period. |
 
 An account with data that isn't in the resolver is missing. For missing accounts the wrapper:
 
@@ -58,24 +92,12 @@ If `NATS_SYS_USER_CRED_PATH` is empty, the wrapper still lists the accounts and 
 
 The check runs 3 seconds after startup, 3 seconds after each change that included the JWT mount, and every 10 minutes. A periodic check logs only when an account is missing. Checks never overlap.
 
-## Claims push
-
-After the same 3-second delay that follows a JWT change, the wrapper sends each account JWT to the local server on:
-
-```text
-$SYS.REQ.CLAIMS.UPDATE
-```
-
-The payload is the raw content of `<NATS_JWT_DIR>/<account>.jwt`. The wrapper opens one connection, with the same client URL and credentials as the purge, and sends one request per account with a 10-second timeout. A failure is logged for that account and the push continues. The push is skipped when `NATS_SYS_USER_CRED_PATH` is empty.
-
-`server` and `leaf` mode both push claims. Leaf configs use `resolver.type: full`, like server configs.
-
 ## Source map
 
 | Behaviour | File |
 | --- | --- |
-| JWT copy and orphan delete | `internal/jwtcopy/jwtcopy.go` |
+| Resolver directory before start, claims while running | `internal/claimsync/claimsync.go` |
+| `$SYS.REQ.CLAIMS.UPDATE` and `$SYS.REQ.CLAIMS.DELETE` | `internal/claimsync/client.go` |
 | JetStream account purge | `internal/jspurge/jspurge.go`, `internal/jspurge/reconcile.go` |
 | Purge grace period and state file | `internal/jspurge/pending.go` |
-| `$SYS.REQ.CLAIMS.UPDATE` | `internal/claimspush/claimspush.go` |
-| Store directory lookup | `internal/config/env.go` |
+| Store directory lookup | `cmd/iofog-nats/main.go` (`jetStreamStoreDir`), `internal/config/env.go` |

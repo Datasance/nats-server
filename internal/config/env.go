@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bufio"
 	"log"
 	"os"
 	"path/filepath"
@@ -184,51 +183,142 @@ func GetJetStreamStoreDir(serverConfPath string) string {
 	return filepath.Join(filepath.Dir(serverConfPath), storeDir)
 }
 
-// parseJetStreamStoreDirFromConfig reads the server config file and extracts jetstream.store_dir value.
-// Returns empty string on any error or if not found.
+// parseJetStreamStoreDirFromConfig reads the server config file and extracts the
+// jetstream store_dir value. It handles block and one-line forms, ":" "=" or space
+// separators, quoted values and comments. It does not follow include files or expand
+// variables; the wrapper prefers the running server's /varz. Returns "" when not found.
 func parseJetStreamStoreDirFromConfig(path string) string {
-	f, err := os.Open(path) // #nosec G304 -- server config path from NATS_CONF contract
+	data, err := os.ReadFile(path) // #nosec G304 -- server config path from NATS_CONF contract
 	if err != nil {
 		return ""
 	}
-	defer f.Close()
-	var inJetstream bool
-	var braceCount int
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if strings.HasPrefix(line, "#") {
+	src := stripConfComments(string(data))
+	for i := 0; i < len(src); {
+		j := strings.Index(src[i:], "jetstream")
+		if j < 0 {
+			return ""
+		}
+		start := i + j
+		i = start + len("jetstream")
+		if start > 0 && isConfKeyChar(src[start-1]) {
 			continue
 		}
-		if strings.Contains(line, "jetstream") && strings.Contains(line, "{") {
-			inJetstream = true
-			braceCount = 1
+		rest := strings.TrimLeft(src[i:], " \t\r\n:=")
+		if !strings.HasPrefix(rest, "{") {
 			continue
 		}
-		if inJetstream {
-			if strings.Contains(line, "{") {
-				braceCount++
-			}
-			if strings.Contains(line, "}") {
-				braceCount--
-				if braceCount == 0 {
-					inJetstream = false
-				}
-			}
-			if strings.HasPrefix(line, "store_dir") {
-				idx := strings.Index(line, ":")
-				if idx == -1 {
-					continue
-				}
-				val := strings.TrimSpace(line[idx+1:])
-				val = strings.Trim(val, `"`)
-				if val != "" {
-					return val
-				}
-			}
+		body := braceBody(rest)
+		if v := storeDirInBlock(body); v != "" {
+			return v
 		}
 	}
 	return ""
+}
+
+// stripConfComments removes # and // comments outside quoted strings.
+func stripConfComments(s string) string {
+	b := make([]byte, 0, len(s))
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			b = append(b, c)
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			b = append(b, c)
+			continue
+		}
+		if c == '#' || (c == '/' && i+1 < len(s) && s[i+1] == '/') {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			b = append(b, '\n')
+			continue
+		}
+		b = append(b, c)
+	}
+	return string(b)
+}
+
+// braceBody returns the text inside the braces that s starts with.
+func braceBody(s string) string {
+	depth := 0
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return s[1:i]
+			}
+		}
+	}
+	return s[1:]
+}
+
+// storeDirInBlock finds store_dir at the top level of a jetstream block body.
+func storeDirInBlock(body string) string {
+	depth := 0
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '"', '\'':
+			// Skip a quoted value.
+			if end := strings.IndexByte(body[i+1:], body[i]); end >= 0 {
+				i += end + 1
+			}
+			continue
+		case '{':
+			depth++
+			continue
+		case '}':
+			depth--
+			continue
+		}
+		if depth != 0 || !strings.HasPrefix(body[i:], "store_dir") {
+			continue
+		}
+		if i > 0 && isConfKeyChar(body[i-1]) {
+			continue
+		}
+		rest := body[i+len("store_dir"):]
+		if rest == "" || isConfKeyChar(rest[0]) {
+			continue
+		}
+		rest = strings.TrimLeft(rest, " \t:=")
+		if rest == "" {
+			return ""
+		}
+		if q := rest[0]; q == '"' || q == '\'' {
+			if end := strings.IndexByte(rest[1:], q); end >= 0 {
+				return rest[1 : 1+end]
+			}
+			return ""
+		}
+		end := strings.IndexAny(rest, " \t\r\n,;}")
+		if end < 0 {
+			end = len(rest)
+		}
+		return rest[:end]
+	}
+	return ""
+}
+
+func isConfKeyChar(c byte) bool {
+	return c == '_' || c == '-' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
 // GetWatchdogInterval returns the time between watchdog probes from NATS_WATCHDOG_INTERVAL

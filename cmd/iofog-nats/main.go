@@ -8,16 +8,17 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/eclipse-iofog/nats-server/internal/claimspush"
+	"github.com/eclipse-iofog/nats-server/internal/claimsync"
 	"github.com/eclipse-iofog/nats-server/internal/config"
 	"github.com/eclipse-iofog/nats-server/internal/jspurge"
-	"github.com/eclipse-iofog/nats-server/internal/jwtcopy"
 	"github.com/eclipse-iofog/nats-server/internal/nats"
+	"github.com/eclipse-iofog/nats-server/internal/reload"
 	"github.com/eclipse-iofog/nats-server/internal/watch"
 	"github.com/eclipse-iofog/nats-server/internal/watchdog"
 )
@@ -30,6 +31,10 @@ const (
 	reconcileInterval    = 10 * time.Minute
 	watchdogStartGrace   = 30 * time.Second
 	watchdogKillAfter    = 15 * time.Second
+	// resyncInterval is how often the wrapper compares the watched files with what it
+	// last applied, so a change a watcher missed is still applied.
+	resyncInterval = time.Minute
+	claimsTimeout  = 10 * time.Second
 )
 
 func main() {
@@ -52,43 +57,15 @@ func main() {
 		time.Sleep(configWaitInterval)
 	}
 
-	// Serialize JWT sync so startup and watcher never run SyncMountToJWT concurrently.
-	// mountAccounts is the set of account JWTs in the mount after the last sync; an
-	// account that leaves it was removed by the Controller.
-	var (
-		jwtSyncMu     sync.Mutex
-		mountAccounts map[string]struct{}
-	)
-	// syncJWTs syncs the mount into the resolver dir and returns the accounts that left the
-	// mount since the last sync. An empty or unreadable mount changes nothing.
-	syncJWTs := func(when string) (removedAccounts []string) {
-		jwtSyncMu.Lock()
-		defer jwtSyncMu.Unlock()
-		copied, removed, err := jwtcopy.SyncMountToJWT(natsJWTMountDir, natsJWTDir)
-		if err != nil {
-			log.Printf("JWT sync %s failed: %v", when, err)
-			return nil
-		}
-		log.Printf("JWT sync %s: copied=%d removed=%d (mount=%s -> jwt=%s)", when, copied, removed, natsJWTMountDir, natsJWTDir)
-		names, err := jwtcopy.ListJWTNames(natsJWTMountDir)
-		if err != nil || len(names) == 0 {
-			return nil
-		}
-		now := make(map[string]struct{}, len(names))
-		for _, n := range names {
-			now[n] = struct{}{}
-		}
-		for n := range mountAccounts {
-			if _, ok := now[n]; !ok {
-				removedAccounts = append(removedAccounts, strings.TrimSuffix(n, ".jwt"))
-			}
-		}
-		mountAccounts = now
-		return removedAccounts
-	}
-	// Sync JWT mount dir to JWT dir before starting nats-server (so writable dir is populated).
-	if info, err := os.Stat(natsJWTMountDir); err == nil && info.IsDir() {
-		syncJWTs("at startup")
+	// The claims syncer mirrors the JWT mount into the resolver dir before each start of
+	// nats-server, and sends account JWTs and delete claims to the running server.
+	syncer := &claimsync.Syncer{MountDir: natsJWTMountDir, JWTDir: natsJWTDir}
+	if credsPath := config.GetNatsSysUserCredPath(); credsPath != "" {
+		client := &claimsync.NATSClient{URL: config.GetNatsClientURL(), CredsPath: credsPath, Timeout: claimsTimeout}
+		defer client.Close()
+		syncer.Client = client
+	} else {
+		log.Printf("%s unset: account JWT updates and delete claims are applied only at the next start of nats-server", config.EnvNatsSysUserCredPath)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -110,6 +87,9 @@ func main() {
 	startServerLocked := func() {
 		// Set before Start, so the watchdog never sees a running child with an old start time.
 		lastStart = time.Now()
+		if err := syncer.Prepare(); err != nil {
+			log.Printf("ERROR: Claims: preparing %s from %s failed: %v", natsJWTDir, natsJWTMountDir, err)
+		}
 		conf, workDir := applier.startConfig(ctx)
 		if err := server.Start(conf, workDir, exitCh); err != nil {
 			log.Fatalf("Failed to start NATS server: %v", err)
@@ -160,7 +140,7 @@ func main() {
 	// JetStream account reconciliation: once after startup (accounts removed while the
 	// wrapper was down), after each JWT change, and every reconcileInterval so a purge
 	// grace period ends without another change.
-	reconciler := newReconciler(natsConf, natsJWTDir)
+	reconciler := newReconciler(ctx, natsConf, natsJWTDir)
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -182,11 +162,72 @@ func main() {
 
 	debounce := 500 * time.Millisecond
 
+	// tlsHash is the TLS dir content last handled; only the coalescer uses it.
+	var tlsHash [32]byte
+	if h, err := reload.TreeHash(natsTLSDir); err == nil {
+		tlsHash = h
+	}
+
+	// syncClaims sends the JWT mount to the running server as claims. Runs never overlap,
+	// and one waiting run is enough. A leaf restarts when the server keeps an account the
+	// mount no longer has: the account left with no delete claim, or the server could not
+	// apply its delete claim. The restart mirrors the mount first, so the account is gone
+	// after it. A server (hub) logs instead; it must run with allow_delete: true.
+	var (
+		claimsMu        sync.Mutex
+		claimsReconcile bool
+	)
+	claimsCh := make(chan struct{}, 1)
+	syncClaims := func(reconcile bool) {
+		claimsMu.Lock()
+		claimsReconcile = claimsReconcile || reconcile
+		claimsMu.Unlock()
+		select {
+		case claimsCh <- struct{}{}:
+		default:
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-claimsCh:
+			}
+			claimsMu.Lock()
+			reconcile := claimsReconcile
+			claimsReconcile = false
+			claimsMu.Unlock()
+			res, err := syncer.Sync(ctx)
+			if err != nil {
+				log.Printf("ERROR: Claims: reading %s failed: %v", natsJWTMountDir, err)
+			}
+			leaf := config.GetNatsServerMode() == "leaf"
+			switch {
+			case leaf && len(res.Removed)+len(res.NotApplied) > 0:
+				requestRestart("account removed without a native delete: " + strings.Join(append(res.Removed, res.NotApplied...), ", "))
+			case len(res.Removed) > 0:
+				log.Printf("Claims: account %s left %s without a delete claim; nats-server keeps it until a delete claim arrives or it restarts", strings.Join(res.Removed, ", "), natsJWTMountDir)
+			}
+			if reconcile {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(reconcileAfterReload):
+				}
+				reconciler.Run(ctx, false)
+			}
+		}
+	}()
+
 	// Coalescer: multiple watchers report a cause; one debounced reload runs, with reconcile+claims push only when jwt was a cause.
 	var (
 		coalescerMu     sync.Mutex
 		coalescerCauses map[string]bool
 		coalescerTimer  *time.Timer
+		// handleMu keeps handler runs apart: a timer that fired while the next one was
+		// set would otherwise run beside it.
+		handleMu sync.Mutex
 	)
 	scheduleReload := func(cause string) {
 		coalescerMu.Lock()
@@ -199,19 +240,34 @@ func main() {
 			coalescerTimer.Stop()
 		}
 		coalescerTimer = time.AfterFunc(debounce, func() {
+			handleMu.Lock()
+			defer handleMu.Unlock()
 			coalescerMu.Lock()
 			causes := coalescerCauses
 			coalescerCauses = nil
 			coalescerTimer = nil
 			coalescerMu.Unlock()
-			// Only treat config as changed if file content actually changed (avoids unnecessary reload/restart on ConfigMap re-render).
+			// Only treat config as changed if file content actually changed (avoids unnecessary
+			// reload/restart on ConfigMap re-render). A periodic resync checks every watched
+			// path, but acts only on content that changed and can be read.
+			jwtChanged := causes["jwt"]
+			if causes["resync"] {
+				if applier.filesChanged() {
+					causes["config"] = true
+				}
+				if h, err := reload.TreeHash(natsTLSDir); err == nil && h != tlsHash {
+					causes["tls"] = true
+				}
+				causes["jwt"] = true
+			}
 			if causes["config"] || causes["accounts"] {
 				changed := applier.changed()
 				causes["config"], causes["accounts"] = changed, changed
 			}
-			var removedAccounts []string
-			if causes["jwt"] {
-				removedAccounts = syncJWTs("after change")
+			if causes["tls"] {
+				if h, err := reload.TreeHash(natsTLSDir); err == nil {
+					tlsHash = h
+				}
 			}
 			restartMu.Lock()
 			stopping := shuttingDown
@@ -220,20 +276,16 @@ func main() {
 				return
 			}
 			// A config or accounts change is checked against the loaded config and then
-			// reloaded, restarted or, when invalid, not applied. A leaf also restarts when an
-			// account left the JWT mount: nats-server keeps a removed account loaded until it
-			// restarts. TLS files are reloaded with SIGHUP unless a reload or restart already
-			// loaded them. nats-server reads credentials files at each connect, so a creds
-			// change needs no signal.
+			// reloaded, restarted or, when invalid, not applied. TLS files are reloaded with
+			// SIGHUP unless a reload or restart already loaded them. nats-server reads
+			// credentials files at each connect, so a creds change needs no signal. JWT
+			// changes go to the running server as claims (syncClaims).
 			leaf := config.GetNatsServerMode() == "leaf"
 			applied := false
 			if causes["config"] || causes["accounts"] {
 				applied = applier.apply(ctx, leaf)
 			}
-			if leaf && len(removedAccounts) > 0 {
-				applied = requestRestart("account removed: "+strings.Join(removedAccounts, ", ")) || applied
-			}
-			if !applied && (causes["tls"] || (!leaf && causes["jwt"])) {
+			if !applied && causes["tls"] {
 				if err := server.Reload(); err != nil {
 					log.Printf("Reload after change: %v", err)
 				}
@@ -242,13 +294,8 @@ func main() {
 				log.Print("Credentials changed: nats-server reads them at the next connect, no reload needed")
 			}
 			if causes["jwt"] {
-				go func() {
-					time.Sleep(reconcileAfterReload)
-					reconciler.Run(ctx, false)
-					credsPath := config.GetNatsSysUserCredPath()
-					clientURL := config.GetNatsClientURL()
-					claimspush.PushAccountJWTs(ctx, natsJWTDir, clientURL, credsPath, 10*time.Second)
-				}()
+				// The JetStream reconcile follows a JWT change; the resync only re-sends claims.
+				syncClaims(jwtChanged)
 			}
 		})
 	}
@@ -308,28 +355,39 @@ func main() {
 		go watchdog.Run(ctx, cfg, prober, ready, onStall)
 	}
 
-	// Watch server config file; on change trigger coalesced reload
-	go watch.ConfigFile(ctx, natsConf, debounce, func() { scheduleReload("config") })
-
-	// Watch account config file if it exists
-	if watch.FileExists(natsAccounts) {
-		go watch.ConfigFile(ctx, natsAccounts, debounce, func() { scheduleReload("accounts") })
-	}
-
-	// Watch TLS directory if it exists
-	if info, err := os.Stat(natsTLSDir); err == nil && info.IsDir() {
-		go watch.Dir(ctx, natsTLSDir, debounce, func() { scheduleReload("tls") })
-	}
-
-	// Watch JWT mount directory if it exists; on change sync to JWT dir, coalesced reload/restart, then reconcile and claims push
-	if info, err := os.Stat(natsJWTMountDir); err == nil && info.IsDir() {
-		go watch.Dir(ctx, natsJWTMountDir, debounce, func() { scheduleReload("jwt") })
-	}
-
-	// Watch creds directory if it exists
-	if info, err := os.Stat(natsCredsDir); err == nil && info.IsDir() {
-		go watch.Dir(ctx, natsCredsDir, debounce, func() { scheduleReload("creds") })
-	}
+	// Watchers run under a supervisor that starts them when their path appears and again
+	// after a failure. A periodic resync catches what a watcher missed.
+	resync := func() { scheduleReload("resync") }
+	confDir := filepath.Dir(natsConf)
+	go watch.Supervise(ctx, "config", confDir, func(ctx context.Context) error {
+		return watch.ConfigFile(ctx, natsConf, debounce, func() { scheduleReload("config") })
+	}, resync)
+	go watch.Supervise(ctx, "accounts", filepath.Dir(natsAccounts), func(ctx context.Context) error {
+		return watch.ConfigFile(ctx, natsAccounts, debounce, func() { scheduleReload("accounts") })
+	}, resync)
+	go watch.Supervise(ctx, "tls", natsTLSDir, func(ctx context.Context) error {
+		return watch.Dir(ctx, natsTLSDir, debounce, func() { scheduleReload("tls") })
+	}, resync)
+	go watch.Supervise(ctx, "jwt", natsJWTMountDir, func(ctx context.Context) error {
+		return watch.Dir(ctx, natsJWTMountDir, debounce, func() { scheduleReload("jwt") })
+	}, resync)
+	go watch.Supervise(ctx, "creds", natsCredsDir, func(ctx context.Context) error {
+		return watch.Dir(ctx, natsCredsDir, debounce, func() { scheduleReload("creds") })
+	}, func() {})
+	// Send the delete claims of the mount once the server runs.
+	time.AfterFunc(reconcileStartDelay, func() { syncClaims(false) })
+	go func() {
+		t := time.NewTicker(resyncInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				resync()
+			}
+		}
+	}()
 
 	for {
 		err := <-exitCh
@@ -414,9 +472,9 @@ func fileSHA256(path string) ([32]byte, error) {
 }
 
 // newReconciler builds the JetStream account reconciler from the environment.
-func newReconciler(serverConfPath, jwtDir string) *jspurge.Reconciler {
+func newReconciler(ctx context.Context, serverConfPath, jwtDir string) *jspurge.Reconciler {
 	r := &jspurge.Reconciler{
-		StoreDir: func() string { return config.GetJetStreamStoreDir(serverConfPath) },
+		StoreDir: func() string { return jetStreamStoreDir(ctx, serverConfPath) },
 		JWTDir:   jwtDir,
 		Enabled:  config.GetJetStreamPurge(),
 		Grace:    config.GetJetStreamPurgeGrace(),
@@ -437,4 +495,20 @@ func newReconciler(serverConfPath, jwtDir string) *jspurge.Reconciler {
 	}
 	log.Printf("JetStream purge: enabled=%t, grace=%s", r.Enabled, r.Grace)
 	return r
+}
+
+// jetStreamStoreDir returns the JetStream store directory: NATS_JETSTREAM_STORE_DIR when
+// set, else what the running nats-server reports on /varz, else the store_dir parsed
+// from the server config.
+func jetStreamStoreDir(ctx context.Context, serverConfPath string) string {
+	if os.Getenv(config.EnvNatsJetStreamStoreDir) == "" {
+		if port := config.GetNatsMonitorPort(); port > 0 {
+			if v, err := reload.GetVarz(ctx, port); err == nil {
+				if dir := v.JetStreamStoreDir(); dir != "" {
+					return dir
+				}
+			}
+		}
+	}
+	return config.GetJetStreamStoreDir(serverConfPath)
 }

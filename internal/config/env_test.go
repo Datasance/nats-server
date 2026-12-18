@@ -302,3 +302,41 @@ func TestJetStreamPurgeSettings(t *testing.T) {
 		t.Errorf("invalid grace = %v, want 1h", got)
 	}
 }
+
+func TestParseJetStreamStoreDirForms(t *testing.T) {
+	cases := []struct{ name, conf, want string }{
+		{"block colon quoted", "jetstream {\n  store_dir: \"/a\"\n}\n", "/a"},
+		{"one line", "jetstream { store_dir: /b, max_mem: 1G }\n", "/b"},
+		{"equals", "jetstream = {\n store_dir = '/c'\n}\n", "/c"},
+		{"space separator", "jetstream {\n store_dir /d\n}\n", "/d"},
+		{"jetstream colon brace", "jetstream: { store_dir: \"/e\" }", "/e"},
+		{"after other blocks", "leafnodes { remotes = [ { url: \"x\" } ] }\njetstream {\n  max_file_store: 1G\n  store_dir: /f\n}\n", "/f"},
+		{"comments ignored", "# jetstream { store_dir: /wrong }\njetstream {\n  // store_dir: /wrong\n  store_dir: /g # trailing\n}\n", "/g"},
+		{"nested block skipped", "jetstream {\n  limits { store_dir: /wrong }\n  store_dir: /h\n}\n", "/h"},
+		{"key prefix not matched", "jetstream {\n  store_dir_x: /wrong\n}\n", ""},
+		{"jetstream bool", "jetstream: enabled\n", ""},
+		{"no jetstream", "port: 4222\n", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "server.conf")
+			if err := os.WriteFile(p, []byte(c.conf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := parseJetStreamStoreDirFromConfig(p); got != c.want {
+				t.Fatalf("store_dir = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestParseJetStreamStoreDirSkipsQuotedBraces(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "server.conf")
+	conf := "jetstream {\n  domain: \"a{b\"\n  store_dir: /q\n}\n"
+	if err := os.WriteFile(p, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseJetStreamStoreDirFromConfig(p); got != "/q" {
+		t.Fatalf("store_dir = %q, want /q", got)
+	}
+}

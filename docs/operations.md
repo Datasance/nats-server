@@ -50,7 +50,7 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | Log text | Meaning |
 | --- | --- |
 | `Waiting for NATS config at ...` | The config volume isn't visible yet. The process exits after 30 attempts. |
-| `JWT sync at startup: copied=N removed=M` | The resolver directory was filled before `nats-server` started. |
+| `Claims: prepared <jwt dir> from <mount> before start: written=N kept_newer=K removed=M` | The resolver directory was prepared before `nats-server` started (at every start). |
 | `NATS server started with config ...` | `nats-server` is running. |
 | `Config change check: reload|restart|invalid|unknown (...)` | The result of `nats-server -t --test_reload`, with its output. |
 | `Config reloaded` | The reload request succeeded. |
@@ -58,11 +58,20 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `ERROR: config reload failed, nats-server keeps running with the loaded config: ...` | The server refused the reload, for example a missing certificate file. |
 | `Reload request failed (...), sending SIGHUP` | The reload request didn't reach the server. |
 | `Credentials changed: nats-server reads them at the next connect, no reload needed` | A creds file changed. |
-| `Sent SIGHUP to nats-server for config reload` | A TLS change, a JWT change in `server` mode, or a reload without the reload request. |
-| `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf's account left the JWT mount (`account removed: <accounts>`), or the check had no result on a leaf. |
+| `Sent SIGHUP to nats-server for config reload` | A TLS change, or a reload without the reload request. |
+| `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf keeps an account that has no native delete (`account removed without a native delete: <accounts>`), or the check had no result on a leaf. |
 | `Sent SIGINT to nats-server for graceful stop (restart)` | A restart. |
 | `NATS server stopped for restart, starting again` | `nats-server` exited and the wrapper is starting it again. |
-| `JWT sync after change: copied=N removed=M` | The mount was copied after a JWT change. |
+| `Claims: account <account> updated` | `nats-server` accepted a new or changed account JWT. |
+| `Claims: account <account> deleted` | `nats-server` applied a delete claim: the account is locked out. |
+| `Claims: account <account> was re-issued after its delete claim, delete ignored` | The account has a newer JWT than the delete claim. |
+| `ERROR: Claims: nats-server refused the JWT of account <account>: ...` | For example an older JWT than the server holds, or one issued before the account was deleted. Not sent again until the file changes. |
+| `ERROR: Claims: nats-server refused the delete of account <account>: ...` | With `delete must be enabled`, set `allow_delete: true` in the resolver config; a leaf restarts instead. |
+| `Claims: update of account <account> not sent, will retry: ...` | No answer from `nats-server`; the next sync sends it again. |
+| `Claims: account <accounts> left <mount> without a delete claim; ...` | `server` mode: the server keeps the account until a delete claim arrives or it restarts. |
+| `Watch <name>: waiting for <path>` | The watched path doesn't exist yet; the watcher starts when it appears. |
+| `Watch <name>: <path> is gone, watching again when it is back` | The watched directory was removed or replaced. |
+| `ERROR: Watch <name>: watcher stopped (...), starting it again in <time>` | The watcher failed; it is started again. |
 | `JetStream purge: enabled=..., grace=...` | The purge settings at startup. |
 | `NATS_SYS_USER_CRED_PATH unset, JetStream data of removed accounts will not be purged` | The purge has no system user. |
 | `JetStream account reconciliation: store_dir=... without_jwt=N` | The purge check listed the accounts. A periodic check logs only when N isn't 0. |
@@ -76,7 +85,6 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `Sent SIGTERM to nats-server for shutdown` | Shutdown signal sent (`SIGUSR2 (lame duck mode)` with `NATS_SHUTDOWN_LAME_DUCK=true`). |
 | `ERROR: nats-server still running ... after the shutdown signal, killing it` | `nats-server` didn't exit within `NATS_SHUTDOWN_TIMEOUT`. |
 | `NATS server stopped, wrapper exiting with status N` | Shutdown finished. |
-| `Claims update: pushed N account JWTs` | The claims push finished. |
 | `NATS_SSL_DIR is deprecated; use NATS_TLS_DIR instead` | The container uses the old TLS directory variable. |
 | `Watchdog: probing ... every ...` | The watchdog is on, with these settings. |
 | `Watchdog: off, ...` | The watchdog is off: `NATS_WATCHDOG_INTERVAL` is `0` or `NATS_SYS_USER_CRED_PATH` is unset. |

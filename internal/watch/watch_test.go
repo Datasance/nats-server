@@ -2,6 +2,7 @@ package watch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,40 +29,136 @@ func TestFileExists(t *testing.T) {
 	}
 }
 
-func TestDir_missingBasePathReturns(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		Dir(ctx, filepath.Join(t.TempDir(), "missing"), 10*time.Millisecond, func() {})
-		close(done)
-	}()
+func TestDir_missingBasePathIsGone(t *testing.T) {
+	err := Dir(context.Background(), filepath.Join(t.TempDir(), "missing"), 10*time.Millisecond, func() {})
+	if !errors.Is(err, ErrGone) {
+		t.Fatalf("Dir on a missing path = %v, want ErrGone", err)
+	}
+}
 
+func TestConfigFile_missingParentIsGone(t *testing.T) {
+	err := ConfigFile(context.Background(), filepath.Join(t.TempDir(), "missing", "server.conf"), 10*time.Millisecond, func() {})
+	if !errors.Is(err, ErrGone) {
+		t.Fatalf("ConfigFile on a missing dir = %v, want ErrGone", err)
+	}
+}
+
+func TestDir_returnsWhenBaseRemoved(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "jwt")
+	mustDo(t, os.Mkdir(base, 0o755))
+	done := make(chan error, 1)
+	go func() { done <- Dir(context.Background(), base, 10*time.Millisecond, func() {}) }()
+	time.Sleep(50 * time.Millisecond)
+	mustDo(t, os.RemoveAll(base))
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrGone) {
+			t.Fatalf("Dir = %v, want ErrGone", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dir did not return after its directory was removed")
+	}
+}
+
+func TestDir_cancelReturnsNil(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Dir(ctx, t.TempDir(), 10*time.Millisecond, func() {}) }()
 	time.Sleep(20 * time.Millisecond)
 	cancel()
-
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Dir = %v after cancel, want nil", err)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("Dir did not return after cancel")
 	}
 }
 
-func TestConfigFile_missingParentReturns(t *testing.T) {
+// fastSupervise shortens the supervisor timings for one test.
+func fastSupervise(t *testing.T) {
+	t.Helper()
+	p, mn, mx := pollInterval, minBackoff, maxBackoff
+	pollInterval, minBackoff, maxBackoff = 10*time.Millisecond, 10*time.Millisecond, 40*time.Millisecond
+	t.Cleanup(func() { pollInterval, minBackoff, maxBackoff = p, mn, mx })
+}
+
+func TestSupervise_waitsForPathAndRecoversFromRecreate(t *testing.T) {
+	fastSupervise(t)
+	base := filepath.Join(t.TempDir(), "jwt")
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reloads := make(chan struct{}, 16)
+	resyncs := make(chan struct{}, 16)
 	done := make(chan struct{})
-	configPath := filepath.Join(t.TempDir(), "missing", "server.conf")
 	go func() {
-		ConfigFile(ctx, configPath, 10*time.Millisecond, func() {})
+		Supervise(ctx, "jwt", base, func(ctx context.Context) error {
+			return Dir(ctx, base, 10*time.Millisecond, func() { reloads <- struct{}{} })
+		}, func() { resyncs <- struct{}{} })
 		close(done)
 	}()
+	wait := func(ch chan struct{}, what string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no %s", what)
+		}
+	}
+	// The path appears after start: the supervisor starts watching and resyncs.
+	time.Sleep(30 * time.Millisecond)
+	mustDo(t, os.Mkdir(base, 0o755))
+	wait(resyncs, "resync after the path appeared")
+	time.Sleep(30 * time.Millisecond)
+	mustDo(t, os.WriteFile(filepath.Join(base, "a.jwt"), []byte("x"), 0o600))
+	wait(reloads, "reload for a file in the new dir")
 
-	time.Sleep(20 * time.Millisecond)
+	// The directory is recreated: the old watcher is blind, the supervisor watches again.
+	mustDo(t, os.RemoveAll(base))
+	time.Sleep(30 * time.Millisecond)
+	mustDo(t, os.Mkdir(base, 0o755))
+	wait(resyncs, "resync after the dir was recreated")
+	for len(reloads) > 0 {
+		<-reloads
+	}
+	time.Sleep(30 * time.Millisecond)
+	mustDo(t, os.WriteFile(filepath.Join(base, "b.jwt"), []byte("y"), 0o600))
+	wait(reloads, "reload after the dir was recreated")
+
 	cancel()
-
 	select {
 	case <-done:
 	case <-time.After(time.Second):
-		t.Fatal("ConfigFile did not return after cancel")
+		t.Fatal("Supervise did not return after cancel")
+	}
+}
+
+func TestSupervise_restartsFailedWatcher(t *testing.T) {
+	fastSupervise(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runs := make(chan struct{}, 8)
+	resyncs := 0
+	done := make(chan struct{})
+	go func() {
+		Supervise(ctx, "tls", t.TempDir(), func(ctx context.Context) error {
+			runs <- struct{}{}
+			return errors.New("inotify overflow")
+		}, func() { resyncs++ })
+		close(done)
+	}()
+	for i := 0; i < 3; i++ {
+		select {
+		case <-runs:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("watcher started %d times, want 3", i)
+		}
+	}
+	cancel()
+	<-done
+	if resyncs < 2 {
+		t.Fatalf("resyncs = %d, want one per restart", resyncs)
 	}
 }
 
@@ -93,7 +190,7 @@ func startConfigWatcher(t *testing.T, configPath string) <-chan struct{} {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	reloads := make(chan struct{}, 8)
-	go ConfigFile(ctx, configPath, 20*time.Millisecond, func() { reloads <- struct{}{} })
+	go func() { _ = ConfigFile(ctx, configPath, 20*time.Millisecond, func() { reloads <- struct{}{} }) }()
 	time.Sleep(100 * time.Millisecond) // let the watcher register
 	return reloads
 }

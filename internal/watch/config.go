@@ -2,7 +2,8 @@ package watch
 
 import (
 	"context"
-	"log"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,25 +14,33 @@ import (
 
 const defaultDebounce = 500 * time.Millisecond
 
+// ErrGone means the watched path was removed or renamed.
+var ErrGone = errors.New("watched path is gone")
+
+var errClosed = errors.New("watcher closed")
+
 // ConfigFile watches the config file at configPath for changes. On write/create
 // (after debounce), it calls onReload. Runs until ctx is canceled.
 // It also reloads when a Kubernetes ConfigMap volume swaps its ..data link.
-// The parent directory of configPath must exist (e.g. volume-mounted).
-func ConfigFile(ctx context.Context, configPath string, debounce time.Duration, onReload func()) {
+// It watches the parent directory of configPath and returns nil when ctx is canceled,
+// ErrGone when that directory is removed or renamed, and any other error that stops the
+// watch. Run it under Supervise to start it again.
+func ConfigFile(ctx context.Context, configPath string, debounce time.Duration, onReload func()) error {
 	if debounce <= 0 {
 		debounce = defaultDebounce
 	}
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Printf("ERROR: Failed to create fsnotify watcher for config file: %v", err)
-		return
+		return fmt.Errorf("create watcher: %w", err)
 	}
 	defer watcher.Close()
 
-	dir := filepath.Dir(configPath)
+	dir := filepath.Clean(filepath.Dir(configPath))
 	if err := watcher.Add(dir); err != nil {
-		log.Printf("ERROR: Failed to add watch on %s: %v", dir, err)
-		return
+		if os.IsNotExist(err) {
+			return ErrGone
+		}
+		return fmt.Errorf("watch %s: %w", dir, err)
 	}
 
 	var debounceTimer *time.Timer
@@ -50,10 +59,13 @@ func ConfigFile(ctx context.Context, configPath string, debounce time.Duration, 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return
+				return errClosed
+			}
+			if filepath.Clean(event.Name) == dir && event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+				return ErrGone
 			}
 			if !isConfigEvent(event, configPath) {
 				continue
@@ -63,9 +75,9 @@ func ConfigFile(ctx context.Context, configPath string, debounce time.Duration, 
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return
+				return errClosed
 			}
-			log.Printf("ERROR: Config file watcher error: %v", err)
+			return err
 		}
 	}
 }
