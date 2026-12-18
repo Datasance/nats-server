@@ -58,6 +58,11 @@ func SyncMountToJWT(mountDir, jwtDir string) (copied int, removed int, err error
 	return copied, removed, nil
 }
 
+// ListJWTNames returns the base names of the *.jwt files in dir, skipping *.jwt.delete.
+func ListJWTNames(dir string) ([]string, error) {
+	return listJWTFileNames(dir)
+}
+
 // listJWTFileNames returns base names of *.jwt files in dir, skipping *.jwt.delete.
 // Same convention as jspurge.AccountsFromJWTDir.
 func listJWTFileNames(dir string) ([]string, error) {

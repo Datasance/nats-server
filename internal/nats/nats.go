@@ -115,7 +115,30 @@ func (s *Server) Kill(pid int) error {
 	if err := cmd.Process.Kill(); err != nil {
 		return fmt.Errorf("failed to send SIGKILL: %w", err)
 	}
-	log.Print("Sent SIGKILL to nats-server, it did not exit after SIGQUIT")
+	log.Print("Sent SIGKILL to nats-server")
+	return nil
+}
+
+// Shutdown asks the running nats-server process to shut down, when its PID is still pid:
+// SIGTERM for an immediate graceful shutdown, or SIGUSR2 for lame duck mode, in which
+// nats-server stops accepting clients, moves the connected ones away over its
+// lame_duck_duration, and then shuts down.
+func (s *Server) Shutdown(pid int, lameDuck bool) error {
+	s.mu.Lock()
+	cmd := s.cmd
+	s.mu.Unlock()
+
+	if cmd == nil || cmd.Process == nil || cmd.Process.Pid != pid {
+		return errors.New("nats-server not running")
+	}
+	sig, name := syscall.SIGTERM, "SIGTERM"
+	if lameDuck {
+		sig, name = syscall.SIGUSR2, "SIGUSR2 (lame duck mode)"
+	}
+	if err := cmd.Process.Signal(sig); err != nil {
+		return fmt.Errorf("failed to send %s: %w", name, err)
+	}
+	log.Printf("Sent %s to nats-server for shutdown", name)
 	return nil
 }
 
