@@ -23,8 +23,8 @@ This applies to the Kubernetes hub and to servers on Edgelet nodes.
 1. The Controller or the operator writes a new `server.conf` into the ConfigMap.
 2. The file watcher sees a Create or Write event on that path, or a Create on the volume's `..data` link when Kubernetes swaps it.
 3. The content hash differs, so `config` stays a cause.
-4. In `server` mode, the wrapper sends `SIGHUP`.
-5. In `leaf` mode, the wrapper sends `SIGINT` and starts `nats-server` again, unless the same window also had a TLS change.
+4. The wrapper checks the new file against the loaded config with `nats-server -t --test_reload`, in `server` and in `leaf` mode.
+5. If it can reload, the wrapper sends a reload request and logs `Config reloaded`. If it needs a restart, the wrapper sends `SIGINT` and starts `nats-server` again. If it is invalid, the wrapper logs an error and `nats-server` keeps running with the loaded config.
 
 ## Add or remove an account
 
@@ -41,9 +41,9 @@ An empty bundle during an update doesn't delete resolver files.
 
 1. The Controller writes `leaf.conf` with a new `remotes` list and updates the ConfigMap.
 2. The config watcher reports `config`.
-3. The wrapper stops `nats-server` with `SIGINT` and starts it again, so it loads the new remotes.
+3. The check reports that the change can be reloaded (nats-server v2.14 or later), and the wrapper sends a reload request. `nats-server` closes the old remote connections and opens the new ones. The process keeps running, and so do client connections and the other remotes.
 
-A TLS-only change on the same leaf still uses `SIGHUP` and keeps the process.
+A change that also touches a setting that can't be reloaded, such as `server_name`, restarts `nats-server` instead.
 
 ## Log lines
 
@@ -52,9 +52,15 @@ A TLS-only change on the same leaf still uses `SIGHUP` and keeps the process.
 | `Waiting for NATS config at ...` | The config volume isn't visible yet. The process exits after 30 attempts. |
 | `JWT sync at startup: copied=N removed=M` | The resolver directory was filled before `nats-server` started. |
 | `NATS server started with config ...` | `nats-server` is running. |
-| `Sent SIGHUP to nats-server for config reload` | `server` mode, or a TLS change on a leaf. |
-| `Restarting nats-server: <reason>` | A leaf restart: config, accounts or creds changed, or an account left the JWT mount (`account removed: <accounts>`). |
-| `Sent SIGINT to nats-server for graceful stop (restart)` | A leaf restart for a change other than TLS. |
+| `Config change check: reload|restart|invalid|unknown (...)` | The result of `nats-server -t --test_reload`, with its output. |
+| `Config reloaded` | The reload request succeeded. |
+| `ERROR: the new config is invalid, nats-server keeps running with the loaded config` | Fix the config; nothing was applied. |
+| `ERROR: config reload failed, nats-server keeps running with the loaded config: ...` | The server refused the reload, for example a missing certificate file. |
+| `Reload request failed (...), sending SIGHUP` | The reload request didn't reach the server. |
+| `Credentials changed: nats-server reads them at the next connect, no reload needed` | A creds file changed. |
+| `Sent SIGHUP to nats-server for config reload` | A TLS change, a JWT change in `server` mode, or a reload without the reload request. |
+| `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf's account left the JWT mount (`account removed: <accounts>`), or the check had no result on a leaf. |
+| `Sent SIGINT to nats-server for graceful stop (restart)` | A restart. |
 | `NATS server stopped for restart, starting again` | `nats-server` exited and the wrapper is starting it again. |
 | `JWT sync after change: copied=N removed=M` | The mount was copied after a JWT change. |
 | `JetStream purge: enabled=..., grace=...` | The purge settings at startup. |

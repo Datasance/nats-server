@@ -23,7 +23,11 @@ type Server struct {
 // is preserved so that placeholders like $SERVER_NAME in the config are resolved. workDir
 // is set to the config file's directory so relative paths (e.g. include) resolve. When the
 // process exits, the error (if any) is sent to exitCh.
-func (s *Server) Start(serverConfPath string, exitCh chan<- error) error {
+//
+// workDir, when not empty, replaces the config file's directory as the working directory:
+// the wrapper starts from a copy of the last loaded config while the mounted one is
+// invalid, and keeps relative paths resolving against the mounted config directory.
+func (s *Server) Start(serverConfPath, workDir string, exitCh chan<- error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -32,11 +36,10 @@ func (s *Server) Start(serverConfPath string, exitCh chan<- error) error {
 	}
 
 	bin := config.GetNatsServerBin()
-	workDir := filepath.Dir(serverConfPath)
-	args := []string{"-c", serverConfPath}
-	if port := config.GetNatsMonitorPort(); port > 0 {
-		args = append(args, "-m", strconv.Itoa(port))
+	if workDir == "" {
+		workDir = filepath.Dir(serverConfPath)
 	}
+	args := append([]string{"-c", serverConfPath}, FlagArgs()...)
 
 	cmd, wait, err := execpkg.Start(bin, args, nil, workDir)
 	if err != nil {
@@ -55,6 +58,15 @@ func (s *Server) Start(serverConfPath string, exitCh chan<- error) error {
 	}()
 
 	log.Printf("NATS server started with config %s", serverConfPath)
+	return nil
+}
+
+// FlagArgs returns the command-line flags, other than -c, that the wrapper passes to
+// nats-server. A reload check passes the same flags, so it compares like with like.
+func FlagArgs() []string {
+	if port := config.GetNatsMonitorPort(); port > 0 {
+		return []string{"-m", strconv.Itoa(port)}
+	}
 	return nil
 }
 

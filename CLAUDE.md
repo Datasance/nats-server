@@ -6,7 +6,7 @@ The NATS image for Eclipse ioFog and Datasance PoT. The wrapper binary `iofog-na
 
 ```
 cmd/iofog-nats/   wrapper entry point
-internal/         claimspush, config, exec, jspurge, jwtcopy, nats, watch, watchdog
+internal/         claimspush, config, exec, jspurge, jwtcopy, nats, reload, watch, watchdog
 Dockerfile, Dockerfile.dev, Dockerfile.edge
 docs/, test/ (including test/fixtures/ci), scripts/
 ```
@@ -20,7 +20,7 @@ docs/, test/ (including test/fixtures/ci), scripts/
 ## Rules
 
 - Branch from `develop` (feature branches `nats-server/<plan>-<slug>`); pull requests target `develop`.
-- Keep the integration contracts in the README: nats-server runs as a child process; reload uses SIGHUP (a leaf node uses SIGHUP for TLS only, otherwise SIGINT and restart, including when an account JWT is removed); SIGTERM and SIGINT to the wrapper shut nats-server down cleanly; JWT sync, JetStream purge, claims push, and the `NATS_*` environment variables.
+- Keep the integration contracts in the README: nats-server runs as a child process; a config change is checked with `nats-server -t --test_reload` against the loaded config, then reloaded (RELOAD request, else SIGHUP), restarted (SIGINT) or, when invalid, not applied, in both modes; TLS uses SIGHUP; a leaf restarts when an account JWT is removed; SIGTERM and SIGINT to the wrapper shut nats-server down cleanly; JWT sync, JetStream purge, claims push, and the `NATS_*` environment variables.
 - No product-specific runtime variables in Go code (`IOFOG_*`, `POT_*`, `NATS_DISTRIBUTION`).
 - Don't rename the wrapper binary `iofog-nats`. Edgelet marks the NATS container with the label `edgelet.iofog.org/role=nats`; the old `iofog-nats` label is gone, so don't document it as a contract.
 - Base images are pinned by digest; the embedded nats-server version is pinned. Update them deliberately and record it in the changelog.
