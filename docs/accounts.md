@@ -48,14 +48,15 @@ The wrapper syncs 3 seconds after startup (this sends the delete claims of the m
 
 Native deletion needs `resolver { allow_delete: true }` in the server config. Don't set `hard_delete: true`: without the tombstone, an old JWT pushed again brings the deleted account back. `allow_delete` can't be changed by a reload; `nats-server -t --test_reload` asks for a restart, and the wrapper restarts `nats-server`.
 
+### An account that leaves the mount
+
+An account JWT that leaves the mount with no delete claim was not deleted; for example, its last workload moved off this node while the account still exists elsewhere. The wrapper logs it and sends nothing. `nats-server` keeps the account until its next start, when the resolver directory is prepared without it. Its upstream leaf remote is removed by the config change that comes with it.
+
 ### When a leaf still restarts
 
-In `leaf` mode the wrapper restarts `nats-server` when the server would keep an account that the mount no longer has:
+In `leaf` mode the wrapper restarts `nats-server` only when a delete claim can't be applied: `nats-server` refused it (for example the resolver has `allow_delete: false`, or the claim isn't signed by a trusted operator), or `NATS_SYS_USER_CRED_PATH` is empty so it can't be sent. A claim refused as not valid yet is sent again at each sync instead.
 
-- an account JWT left the mount with no delete claim for it, and no tombstone covers it. This is what a control plane that sends no delete claims does;
-- `nats-server` refused a delete claim (for example the resolver has `allow_delete: false`, or the claim isn't signed by a trusted operator), or `NATS_SYS_USER_CRED_PATH` is empty so the claim can't be sent. A claim refused as not valid yet is sent again at each sync instead.
-
-The restart prepares `NATS_JWT_DIR` first (see above), so the account is gone after it. The wrapper asks for one restart per change; it doesn't repeat the request for the same account. In `server` mode the wrapper logs the account instead; a server must run with `allow_delete: true` to unload a deleted account without a restart.
+The restart prepares `NATS_JWT_DIR` first (see above), so the account is gone after it. The wrapper asks for one restart per claim. In `server` mode the wrapper logs an error instead; a server must run with `allow_delete: true` to unload a deleted account without a restart.
 
 ## JetStream account purge
 

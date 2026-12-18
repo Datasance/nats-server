@@ -169,10 +169,11 @@ func main() {
 	}
 
 	// syncClaims sends the JWT mount to the running server as claims. Runs never overlap,
-	// and one waiting run is enough. A leaf restarts when the server keeps an account the
-	// mount no longer has: the account left with no delete claim, or the server could not
-	// apply its delete claim. The restart mirrors the mount first, so the account is gone
-	// after it. A server (hub) logs instead; it must run with allow_delete: true.
+	// and one waiting run is enough. A leaf restarts when the server could not apply a
+	// delete claim; the restart prepares the resolver dir first, so the account is gone
+	// after it. A server (hub) logs instead; it must run with allow_delete: true. An
+	// account that leaves the mount with no delete claim was not deleted (for example its
+	// last workload moved off this node): nats-server keeps it until its next start.
 	var (
 		claimsMu        sync.Mutex
 		claimsReconcile bool
@@ -204,9 +205,12 @@ func main() {
 			}
 			leaf := config.GetNatsServerMode() == "leaf"
 			switch {
-			case leaf && len(res.Removed)+len(res.NotApplied) > 0:
-				requestRestart("account removed without a native delete: " + strings.Join(append(res.Removed, res.NotApplied...), ", "))
-			case len(res.Removed) > 0:
+			case leaf && len(res.NotApplied) > 0:
+				requestRestart("delete claim not applied: " + strings.Join(res.NotApplied, ", "))
+			case len(res.NotApplied) > 0:
+				log.Printf("ERROR: Claims: nats-server keeps account %s: its delete claim was not applied", strings.Join(res.NotApplied, ", "))
+			}
+			if len(res.Removed) > 0 {
 				log.Printf("Claims: account %s left %s without a delete claim; nats-server keeps it until a delete claim arrives or it restarts", strings.Join(res.Removed, ", "), natsJWTMountDir)
 			}
 			if reconcile {
