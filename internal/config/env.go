@@ -8,32 +8,43 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
-	EnvNatsConf              = "NATS_CONF"
-	EnvNatsAccounts          = "NATS_ACCOUNTS"
-	EnvNatsTLSDir            = "NATS_TLS_DIR"
-	EnvNatsSSLDir            = "NATS_SSL_DIR"
-	EnvNatsJWTDir            = "NATS_JWT_DIR"
-	EnvNatsJWTMountDir       = "NATS_JWT_MOUNT_DIR"
-	EnvNatsServerMode        = "NATS_SERVER_MODE"
-	EnvNatsCredsDir          = "NATS_CREDS_DIR" // #nosec G101 -- env var name, not a credential
-	EnvNatsServerBin         = "NATS_SERVER_BIN"
-	EnvNatsMonitorPort       = "NATS_MONITOR_PORT"
-	EnvNatsSysUserCredPath   = "NATS_SYS_USER_CRED_PATH" // #nosec G101 -- env var name, not a credential
-	EnvNatsClientURL         = "NATS_CLIENT_URL"
-	EnvNatsJetStreamStoreDir = "NATS_JETSTREAM_STORE_DIR"
-	DefaultNatsConf          = "/etc/nats/config/server.conf"
-	DefaultNatsAccounts      = "/etc/nats/config/accounts.conf"
-	DefaultNatsTLSDir        = "/etc/nats/certs"
-	DefaultNatsJWTDir        = "/home/runner/nats/jwt"
-	DefaultNatsJWTMountDir   = "/tmp/nats/jwt"
-	DefaultNatsServerMode    = "server"
-	DefaultNatsCredsDir      = "/etc/nats/creds/" // #nosec G101 -- default mount path, not a credential
-	DefaultNatsServerBin     = "/home/runner/bin/nats-server"
-	DefaultNatsMonitorPort   = 8222
-	DefaultNatsClientURL     = "nats://127.0.0.1:4222"
+	EnvNatsConf                  = "NATS_CONF"
+	EnvNatsAccounts              = "NATS_ACCOUNTS"
+	EnvNatsTLSDir                = "NATS_TLS_DIR"
+	EnvNatsSSLDir                = "NATS_SSL_DIR"
+	EnvNatsJWTDir                = "NATS_JWT_DIR"
+	EnvNatsJWTMountDir           = "NATS_JWT_MOUNT_DIR"
+	EnvNatsServerMode            = "NATS_SERVER_MODE"
+	EnvNatsCredsDir              = "NATS_CREDS_DIR" // #nosec G101 -- env var name, not a credential
+	EnvNatsServerBin             = "NATS_SERVER_BIN"
+	EnvNatsMonitorPort           = "NATS_MONITOR_PORT"
+	EnvNatsSysUserCredPath       = "NATS_SYS_USER_CRED_PATH" // #nosec G101 -- env var name, not a credential
+	EnvNatsClientURL             = "NATS_CLIENT_URL"
+	EnvNatsJetStreamStoreDir     = "NATS_JETSTREAM_STORE_DIR"
+	EnvNatsWatchdogInterval      = "NATS_WATCHDOG_INTERVAL"
+	EnvNatsWatchdogTimeout       = "NATS_WATCHDOG_TIMEOUT"
+	EnvNatsWatchdogFailures      = "NATS_WATCHDOG_FAILURES"
+	EnvNatsWatchdogMaxRestarts   = "NATS_WATCHDOG_MAX_RESTARTS"
+	EnvNatsWatchdogRestartWindow = "NATS_WATCHDOG_RESTART_WINDOW"
+	DefaultNatsConf              = "/etc/nats/config/server.conf"
+	DefaultNatsAccounts          = "/etc/nats/config/accounts.conf"
+	DefaultNatsTLSDir            = "/etc/nats/certs"
+	DefaultNatsJWTDir            = "/home/runner/nats/jwt"
+	DefaultNatsJWTMountDir       = "/tmp/nats/jwt"
+	DefaultNatsServerMode        = "server"
+	DefaultNatsCredsDir          = "/etc/nats/creds/" // #nosec G101 -- default mount path, not a credential
+	DefaultNatsServerBin         = "/home/runner/bin/nats-server"
+	DefaultNatsMonitorPort       = 8222
+	DefaultNatsClientURL         = "nats://127.0.0.1:4222"
+	DefaultWatchdogInterval      = 30 * time.Second
+	DefaultWatchdogTimeout       = 10 * time.Second
+	DefaultWatchdogFailures      = 3
+	DefaultWatchdogMaxRestarts   = 3
+	DefaultWatchdogRestartWindow = 30 * time.Minute
 )
 
 // GetNatsConf returns the server config file path from NATS_CONF, or DefaultNatsConf if unset.
@@ -212,4 +223,70 @@ func parseJetStreamStoreDirFromConfig(path string) string {
 		}
 	}
 	return ""
+}
+
+// GetWatchdogInterval returns the time between watchdog probes from NATS_WATCHDOG_INTERVAL
+// (a Go duration such as "30s"), or DefaultWatchdogInterval if unset or invalid.
+// "0" or "0s" turns the watchdog off and returns 0.
+func GetWatchdogInterval() time.Duration {
+	return durationEnv(EnvNatsWatchdogInterval, DefaultWatchdogInterval, true)
+}
+
+// GetWatchdogTimeout returns the limit for one watchdog probe from NATS_WATCHDOG_TIMEOUT,
+// or DefaultWatchdogTimeout if unset, invalid or not positive.
+func GetWatchdogTimeout() time.Duration {
+	return durationEnv(EnvNatsWatchdogTimeout, DefaultWatchdogTimeout, false)
+}
+
+// GetWatchdogFailures returns how many failed probes in a row count as a stall from
+// NATS_WATCHDOG_FAILURES, or DefaultWatchdogFailures if unset, invalid or below 1.
+func GetWatchdogFailures() int {
+	s := strings.TrimSpace(os.Getenv(EnvNatsWatchdogFailures))
+	if s == "" {
+		return DefaultWatchdogFailures
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 {
+		log.Printf("Invalid %s=%q, using %d", EnvNatsWatchdogFailures, s, DefaultWatchdogFailures) // #nosec G706 -- %q quotes and escapes the env value
+		return DefaultWatchdogFailures
+	}
+	return n
+}
+
+// GetWatchdogMaxRestarts returns how many watchdog restarts are allowed within the restart
+// window from NATS_WATCHDOG_MAX_RESTARTS, or DefaultWatchdogMaxRestarts if unset or invalid.
+// 0 means no limit.
+func GetWatchdogMaxRestarts() int {
+	s := strings.TrimSpace(os.Getenv(EnvNatsWatchdogMaxRestarts))
+	if s == "" {
+		return DefaultWatchdogMaxRestarts
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		log.Printf("Invalid %s=%q, using %d", EnvNatsWatchdogMaxRestarts, s, DefaultWatchdogMaxRestarts) // #nosec G706 -- %q quotes and escapes the env value
+		return DefaultWatchdogMaxRestarts
+	}
+	return n
+}
+
+// GetWatchdogRestartWindow returns the window for NATS_WATCHDOG_MAX_RESTARTS from
+// NATS_WATCHDOG_RESTART_WINDOW, or DefaultWatchdogRestartWindow if unset, invalid or not positive.
+func GetWatchdogRestartWindow() time.Duration {
+	return durationEnv(EnvNatsWatchdogRestartWindow, DefaultWatchdogRestartWindow, false)
+}
+
+func durationEnv(key string, def time.Duration, allowZero bool) time.Duration {
+	s := strings.TrimSpace(os.Getenv(key))
+	if s == "" {
+		return def
+	}
+	if s == "0" && allowZero {
+		return 0
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < 0 || (d == 0 && !allowZero) {
+		log.Printf("Invalid %s=%q, using %s", key, s, def) // #nosec G706 -- %q quotes and escapes the env value
+		return def
+	}
+	return d
 }

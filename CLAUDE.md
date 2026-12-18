@@ -6,7 +6,7 @@ The NATS image for Eclipse ioFog and Datasance PoT. The wrapper binary `iofog-na
 
 ```
 cmd/iofog-nats/   wrapper entry point
-internal/         claimspush, config, exec, jspurge, jwtcopy, nats, watch
+internal/         claimspush, config, exec, jspurge, jwtcopy, nats, watch, watchdog
 Dockerfile, Dockerfile.dev, Dockerfile.edge
 docs/, test/ (including test/fixtures/ci), scripts/
 ```

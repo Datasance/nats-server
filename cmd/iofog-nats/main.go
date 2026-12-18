@@ -14,6 +14,7 @@ import (
 	"github.com/eclipse-iofog/nats-server/internal/jwtcopy"
 	"github.com/eclipse-iofog/nats-server/internal/nats"
 	"github.com/eclipse-iofog/nats-server/internal/watch"
+	"github.com/eclipse-iofog/nats-server/internal/watchdog"
 )
 
 const (
@@ -21,6 +22,8 @@ const (
 	configWaitInterval   = time.Second
 	reconcileStartDelay  = 3 * time.Second
 	reconcileAfterReload = 3 * time.Second
+	watchdogStartGrace   = 30 * time.Second
+	watchdogKillAfter    = 15 * time.Second
 )
 
 func main() {
@@ -71,9 +74,14 @@ func main() {
 	var (
 		restartMu        sync.Mutex
 		restartRequested bool
+		lastStart        time.Time
 	)
 
 	startServer := func() {
+		// Set before Start, so the watchdog never sees a running child with an old start time.
+		restartMu.Lock()
+		lastStart = time.Now()
+		restartMu.Unlock()
 		if err := server.Start(natsConf, exitCh); err != nil {
 			log.Fatalf("Failed to start NATS server: %v", err)
 		}
@@ -159,6 +167,57 @@ func main() {
 				}()
 			}
 		})
+	}
+
+	// Watchdog: restart nats-server, with a goroutine dump, when it stops routing messages.
+	if interval := config.GetWatchdogInterval(); interval <= 0 {
+		log.Printf("Watchdog: off (%s=0)", config.EnvNatsWatchdogInterval)
+	} else if credsPath := config.GetNatsSysUserCredPath(); credsPath == "" {
+		log.Printf("Watchdog: off, %s is unset", config.EnvNatsSysUserCredPath)
+	} else {
+		cfg := watchdog.Config{Interval: interval, Timeout: config.GetWatchdogTimeout(), Failures: config.GetWatchdogFailures()}
+		prober := &watchdog.NATSProber{URL: config.GetNatsClientURL(), CredsPath: credsPath}
+		limiter := &watchdog.RestartLimiter{Max: config.GetWatchdogMaxRestarts(), Window: config.GetWatchdogRestartWindow()}
+		// probedPID is the child the current probe ran against. ready and onStall run
+		// one after the other on the watchdog goroutine only.
+		var probedPID int
+		ready := func() bool {
+			restartMu.Lock()
+			defer restartMu.Unlock()
+			probedPID = server.PID()
+			return !restartRequested && probedPID != 0 && time.Since(lastStart) >= watchdogStartGrace
+		}
+		onStall := func(lastErr error) {
+			pid := probedPID
+			restartMu.Lock()
+			defer restartMu.Unlock()
+			// Check, flag and signal in one step, so the main loop can't restart the child in between.
+			if restartRequested || server.PID() != pid {
+				log.Print("Watchdog: nats-server is already restarting, not stopping it")
+				return
+			}
+			if !limiter.Allow(time.Now()) {
+				log.Printf("ERROR: Watchdog: nats-server not responding after %d probes (last error: %v), but it was already restarted %d times in %s; not restarting it again", cfg.Failures, lastErr, limiter.Max, limiter.Window)
+				return
+			}
+			log.Printf("Watchdog: nats-server not responding after %d probes (last error: %v), restarting it", cfg.Failures, lastErr)
+			restartRequested = true
+			if err := server.DumpAndStop(pid); err != nil {
+				log.Printf("Watchdog: %v", err)
+				restartRequested = false
+				return
+			}
+			// A child that doesn't exit after SIGQUIT (stuck in I/O, or a build that handles it) is killed.
+			time.AfterFunc(watchdogKillAfter, func() {
+				if server.PID() == pid {
+					if err := server.Kill(pid); err != nil {
+						log.Printf("Watchdog: %v", err)
+					}
+				}
+			})
+		}
+		log.Printf("Watchdog: probing %s every %s (timeout %s, restart after %d failures, at most %d restarts in %s)", prober.URL, cfg.Interval, cfg.Timeout, cfg.Failures, limiter.Max, limiter.Window)
+		go watchdog.Run(ctx, cfg, prober, ready, onStall)
 	}
 
 	// Watch server config file; on change trigger coalesced reload

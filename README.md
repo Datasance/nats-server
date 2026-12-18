@@ -31,6 +31,11 @@ How the wrapper starts `nats-server`, watches those mounts, and applies changes 
 | `NATS_SYS_USER_CRED_PATH` | (none)              | Path to system account user credentials file. If not absolute, resolved relative to `NATS_CREDS_DIR`. When set, the wrapper calls the JetStream Account Purge API for accounts removed from the resolver (see below). |
 | `NATS_CLIENT_URL`   | `nats://127.0.0.1:4222` | URL used by the wrapper to connect to NATS for the JetStream purge API.   |
 | `NATS_JETSTREAM_STORE_DIR` | (none)            | JetStream store directory (same as `jetstream.store_dir` in server config). If unset, the wrapper tries to parse it from the server config file. |
+| `NATS_WATCHDOG_INTERVAL` | `30s`               | Time between watchdog probes (a Go duration). `0` turns the watchdog off. The watchdog also needs `NATS_SYS_USER_CRED_PATH`. |
+| `NATS_WATCHDOG_TIMEOUT` | `10s`                | Time limit for one watchdog probe. |
+| `NATS_WATCHDOG_FAILURES` | `3`                 | Failed probes in a row after which the watchdog restarts nats-server. |
+| `NATS_WATCHDOG_MAX_RESTARTS` | `3`             | Watchdog restarts allowed within `NATS_WATCHDOG_RESTART_WINDOW`. Past that, the watchdog logs an error and stops restarting. `0` means no limit. |
+| `NATS_WATCHDOG_RESTART_WINDOW` | `30m`         | Sliding window for `NATS_WATCHDOG_MAX_RESTARTS`. |
 
 The server config file may use **environment variable placeholders** (e.g. `$SERVER_NAME`, `$HUB_NAME`). NATS resolves these from the process environment; the wrapper preserves the container environment when starting nats-server so K8s/ioFog-injected vars are available.
 
@@ -43,6 +48,10 @@ The server config file may use **environment variable placeholders** (e.g. `$SER
 ## Reload behaviour
 
 The wrapper watches `NATS_CONF`, `NATS_ACCOUNTS` (if present), `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` (if present), and `NATS_CREDS_DIR` (directory watchers start only if paths exist). Before starting nats-server, and on each change to `NATS_JWT_MOUNT_DIR`, it syncs `*.jwt` files from the mount dir into `NATS_JWT_DIR` (copy and remove orphans so the JWT dir exactly mirrors the mount). It sends **SIGHUP** when appropriate: **server** mode on any change; **leaf** mode only when `NATS_TLS_DIR` (TLS certs) changes. In **leaf** mode, config, accounts, or creds changes trigger **SIGINT** stop and restart so new settings load. When the cause is JWT, after reload the wrapper runs JetStream account reconciliation and pushes account JWTs via `$SYS.REQ.CLAIMS.UPDATE` for both server and leaf (leaf uses full resolver).
+
+## Watchdog
+
+When `NATS_SYS_USER_CRED_PATH` is set, the wrapper checks every `NATS_WATCHDOG_INTERVAL` that nats-server still routes messages. A probe publishes to the probe connection's own subscription and waits for the message, then requests `$SYS.REQ.SERVER.<id>.CONNZ`. Failures count only after one probe has passed since nats-server started. After `NATS_WATCHDOG_FAILURES` failed probes in a row, the wrapper sends `SIGQUIT` to nats-server, which prints every goroutine stack to the log and exits, and starts it again. See [docs/operations.md](docs/operations.md#watchdog).
 
 ## JetStream account purge (reconcile on account removal)
 

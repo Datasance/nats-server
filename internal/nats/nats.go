@@ -38,14 +38,14 @@ func (s *Server) Start(serverConfPath string, exitCh chan<- error) error {
 		args = append(args, "-m", strconv.Itoa(port))
 	}
 
-	cmd, err := execpkg.Start(bin, args, nil, workDir)
+	cmd, wait, err := execpkg.Start(bin, args, nil, workDir)
 	if err != nil {
 		return fmt.Errorf("failed to start nats-server: %w", err)
 	}
 	s.cmd = cmd
 
 	go func() {
-		err := cmd.Wait()
+		err := wait()
 		s.mu.Lock()
 		s.cmd = nil
 		s.mu.Unlock()
@@ -72,6 +72,61 @@ func (s *Server) Reload() error {
 	}
 	log.Print("Sent SIGHUP to nats-server for config reload")
 	return nil
+}
+
+// Running reports whether the nats-server child process is running.
+func (s *Server) Running() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cmd != nil
+}
+
+// DumpAndStop sends SIGQUIT to the running nats-server process. nats-server does not
+// handle SIGQUIT, so the Go runtime prints every goroutine stack to stderr, which the
+// wrapper forwards to its log, and the process exits. The caller may then call Start again.
+// It only signals the process when its PID is still pid, so a newer child is never hit.
+func (s *Server) DumpAndStop(pid int) error {
+	s.mu.Lock()
+	cmd := s.cmd
+	s.mu.Unlock()
+
+	if cmd == nil || cmd.Process == nil {
+		return errors.New("nats-server not running")
+	}
+	if cmd.Process.Pid != pid {
+		return errors.New("nats-server was restarted since the probe")
+	}
+	if err := cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		return fmt.Errorf("failed to send SIGQUIT: %w", err)
+	}
+	log.Print("Sent SIGQUIT to nats-server for a goroutine dump and restart")
+	return nil
+}
+
+// Kill sends SIGKILL to the running nats-server process when its PID is still pid.
+func (s *Server) Kill(pid int) error {
+	s.mu.Lock()
+	cmd := s.cmd
+	s.mu.Unlock()
+
+	if cmd == nil || cmd.Process == nil || cmd.Process.Pid != pid {
+		return errors.New("nats-server process already gone")
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		return fmt.Errorf("failed to send SIGKILL: %w", err)
+	}
+	log.Print("Sent SIGKILL to nats-server, it did not exit after SIGQUIT")
+	return nil
+}
+
+// PID returns the PID of the running nats-server process, or 0 when none is running.
+func (s *Server) PID() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cmd == nil || s.cmd.Process == nil {
+		return 0
+	}
+	return s.cmd.Process.Pid
 }
 
 // Stop sends SIGINT to the running nats-server process for graceful shutdown.
