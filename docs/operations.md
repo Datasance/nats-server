@@ -59,7 +59,7 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `Reload request failed (...), sending SIGHUP` | The reload request didn't reach the server. |
 | `Credentials changed: nats-server reads them at the next connect, no reload needed` | A creds file changed. |
 | `Sent SIGHUP to nats-server for config reload` | A TLS change, or a reload without the reload request. |
-| `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf keeps an account that has no native delete (`account removed without a native delete: <accounts>`), or the check had no result on a leaf. |
+| `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf could not apply a delete claim (`delete claim not applied: <accounts>`), or the check had no result on a leaf. |
 | `Sent SIGINT to nats-server for graceful stop (restart)` | A restart. |
 | `NATS server stopped for restart, starting again` | `nats-server` exited and the wrapper is starting it again. |
 | `Claims: account <account> updated` | `nats-server` accepted a new or changed account JWT. |
@@ -68,7 +68,7 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `ERROR: Claims: nats-server refused the JWT of account <account>: ...` | For example an older JWT than the server holds, or one issued before the account was deleted. Not sent again until the file changes. |
 | `ERROR: Claims: nats-server refused the delete of account <account>: ...` | With `delete must be enabled`, set `allow_delete: true` in the resolver config; a leaf restarts instead. |
 | `Claims: update of account <account> not sent, will retry: ...` | No answer from `nats-server`; the next sync sends it again. |
-| `Claims: account <accounts> left <mount> without a delete claim; ...` | `server` mode: the server keeps the account until a delete claim arrives or it restarts. |
+| `Claims: account <accounts> left <mount> without a delete claim; ...` | The account is no longer used on this node; the server keeps it until a delete claim arrives or it restarts. |
 | `Watch <name>: waiting for <path>` | The watched path doesn't exist yet; the watcher starts when it appears. |
 | `Watch <name>: <path> is gone, watching again when it is back` | The watched directory was removed or replaced. |
 | `ERROR: Watch <name>: watcher stopped (...), starting it again in <time>` | The watcher failed; it is started again. |

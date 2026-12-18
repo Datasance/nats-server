@@ -64,7 +64,8 @@ type Client interface {
 // Result reports what a Sync could not do natively.
 type Result struct {
 	// Removed lists accounts whose JWT left the mount with no delete claim for them.
-	// nats-server keeps such an account loaded.
+	// nats-server keeps such an account loaded; the control plane sends a delete claim
+	// when an account is deleted, so this is an account that is no longer used here.
 	Removed []string
 	// NotApplied lists accounts whose delete claim nats-server could not apply: the
 	// resolver has allow_delete false, or there are no system credentials to send it.

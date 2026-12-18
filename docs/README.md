@@ -20,7 +20,7 @@ The NATS image runs the upstream `nats-server` for the messaging layer, on the c
 | Account JWTs | Sent to the server on `$SYS.REQ.CLAIMS.UPDATE`. |
 | Delete claims | Sent to the server on `$SYS.REQ.CLAIMS.DELETE`; the account is locked out without a restart. |
 
-A leaf restarts for an account change only when the server would otherwise keep a removed account. After an account JWT change, both modes also purge JetStream data of removed accounts after a grace period. [Reload](reload.md) and [Accounts](accounts.md) have the full rules.
+A leaf restarts for an account change only when a delete claim can't be applied. After an account JWT change, both modes also purge JetStream data of removed accounts after a grace period. [Reload](reload.md) and [Accounts](accounts.md) have the full rules.
 
 ## Pages
 
