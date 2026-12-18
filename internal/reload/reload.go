@@ -254,8 +254,33 @@ func hashTree(h io.Writer, dir, rel string) error {
 
 // Varz is the part of the monitoring /varz answer the wrapper uses.
 type Varz struct {
-	ServerID       string    `json:"server_id"`
-	ConfigLoadTime time.Time `json:"config_load_time"`
+	ServerID       string        `json:"server_id"`
+	ConfigLoadTime time.Time     `json:"config_load_time"`
+	JetStream      VarzJetStream `json:"jetstream"`
+}
+
+// VarzJetStream is the jetstream part of /varz.
+type VarzJetStream struct {
+	Config *VarzJetStreamConfig `json:"config"`
+}
+
+// VarzJetStreamConfig is the active JetStream config in /varz.
+type VarzJetStreamConfig struct {
+	// StoreDir is the configured store_dir with "jetstream" appended.
+	StoreDir string `json:"store_dir"`
+}
+
+// JetStreamStoreDir returns the configured JetStream store_dir (without the "jetstream"
+// folder nats-server adds), or "" when JetStream is off.
+func (v *Varz) JetStreamStoreDir() string {
+	if v == nil || v.JetStream.Config == nil || v.JetStream.Config.StoreDir == "" {
+		return ""
+	}
+	dir := filepath.Clean(v.JetStream.Config.StoreDir)
+	if filepath.Base(dir) == "jetstream" {
+		return filepath.Dir(dir)
+	}
+	return dir
 }
 
 // GetVarz reads /varz from the local monitoring port.

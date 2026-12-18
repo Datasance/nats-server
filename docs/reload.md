@@ -13,12 +13,18 @@ This page describes how `iofog-nats` starts `nats-server`, which files it watche
 1. Read the `NATS_*` settings from the environment. See [NATS configuration](configuration.md).
 2. Wait until `NATS_CONF` exists. The wrapper checks once a second, up to 30 times, which covers a volume that isn't visible yet when the process starts. If the file is still missing, the process exits.
 3. Hash every file in the directory of `NATS_CONF`, and `NATS_ACCOUNTS` if it lives elsewhere, with SHA-256. Later changes are compared with this hash.
-4. If `NATS_JWT_MOUNT_DIR` is a directory, copy its `*.jwt` files into `NATS_JWT_DIR`. See [JWT sync](accounts.md#jwt-sync). A sync error is logged and startup continues.
+4. Prepare `NATS_JWT_DIR` from `NATS_JWT_MOUNT_DIR`. See [Before nats-server starts](accounts.md#before-nats-server-starts). An error is logged and startup continues. This step runs before every start of `nats-server`, not only the first.
 5. Copy the config directory to a private snapshot, then start `nats-server`. The snapshot is the config the running server loaded. It is copied again at each start and after each confirmed reload.
 6. After 3 seconds, run the JetStream account purge check, then every 10 minutes. See [JetStream account purge](accounts.md#jetstream-account-purge).
-7. Start the watchers for the paths that exist at this point.
+7. Start the watchers. After 3 seconds, send the account claims of the mount (see [While nats-server runs](accounts.md#while-nats-server-runs)).
 
-A watcher doesn't start later if its path appears after startup. `NATS_ACCOUNTS`, `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` and `NATS_CREDS_DIR` are watched only when they exist at startup. The server config is always watched, because the wrapper waits for it.
+Each watcher runs under a supervisor. A watcher whose path doesn't exist yet starts when the path appears, checked every 2 seconds. A watcher that stops (its directory was removed or replaced, or `fsnotify` failed or lost events) is started again after 1 second, then after up to 30 seconds when it keeps failing. Events can be lost while no watcher runs, so each such start also runs a resync.
+
+Every minute the wrapper also runs a resync, so a change that no watcher reported is still applied:
+
+- `config`, when the content of `NATS_CONF` or `NATS_ACCOUNTS` changed. Other files in the config directory don't count here, so logs or data there never cause a check;
+- `tls`, when the content of `NATS_TLS_DIR` changed since the last TLS change the wrapper handled;
+- a claims sync, which sends only what `nats-server` hasn't answered yet.
 
 ## Watched paths
 
@@ -27,12 +33,12 @@ The wrapper watches with `fsnotify`. Each watcher debounces events for 500 milli
 | Cause | Path | Watcher | Events that count |
 | --- | --- | --- | --- |
 | `config` | `NATS_CONF` | The parent directory. Events for `NATS_CONF` and for the `..data` link in that directory count; others are ignored. | Create, Write |
-| `accounts` | `NATS_ACCOUNTS` | The same file watcher, only when the file exists at startup | Create, Write |
-| `tls` | `NATS_TLS_DIR` | The directory and the folders directly under it | Create, Write, Remove |
-| `jwt` | `NATS_JWT_MOUNT_DIR` | The same directory watcher | Create, Write, Remove |
-| `creds` | `NATS_CREDS_DIR` | The same directory watcher | Create, Write, Remove |
+| `accounts` | `NATS_ACCOUNTS` | The same file watcher | Create, Write |
+| `tls` | `NATS_TLS_DIR` | The directory and the folders directly under it | Create, Write, Remove, Rename |
+| `jwt` | `NATS_JWT_MOUNT_DIR` | The same directory watcher | Create, Write, Remove, Rename |
+| `creds` | `NATS_CREDS_DIR` | The same directory watcher | Create, Write, Remove, Rename |
 
-The directory watcher doesn't go deeper than one level of folders. A folder created directly under the watched directory while the process runs is added to the watch. Rename and chmod events don't count.
+The directory watcher doesn't go deeper than one level of folders. A folder created directly under the watched directory while the process runs is added to the watch. Chmod events don't count. When the watched directory itself is removed or renamed, the watcher stops and its supervisor watches the path again once it is back.
 
 Kubernetes updates a ConfigMap volume by swapping the `..data` link, so `server.conf` itself gets no event. The file watcher also counts a Create on `..data` in the same directory. The content hash then decides whether `server.conf` or `NATS_ACCOUNTS` really changed (see below).
 
@@ -55,9 +61,8 @@ A ConfigMap written again with identical bytes therefore changes nothing, and a 
 All watchers report to one collector. Causes that arrive within its 500-millisecond window are merged, and one handler runs for the set. The handler:
 
 1. Applies the config hash rule.
-2. If `jwt` is a cause, syncs the mount into `NATS_JWT_DIR` before any signal.
-3. Checks a config change, then reloads, restarts the child or does nothing, from the table that follows.
-4. If `jwt` is a cause, waits 3 seconds in the background, then runs the JetStream account purge and pushes the account claims. This doesn't hold up the next change.
+2. Checks a config change, then reloads, restarts the child or does nothing, from the table that follows.
+3. If `jwt` is a cause, starts a claims sync in the background (see [While nats-server runs](accounts.md#while-nats-server-runs)). After a change the JWT watcher reported, it then waits 3 seconds and runs the JetStream account purge. This doesn't hold up the next change.
 
 The wrapper reads `NATS_SERVER_MODE` again at this point. `leaf` selects the leaf rules. Any other value selects the server rules.
 
@@ -66,10 +71,8 @@ The first row that matches applies:
 | Mode | Causes | What the wrapper does |
 | --- | --- | --- |
 | Both | `config` or `accounts` | Runs the [config check](#config-check) and applies its result. A reload or restart also loads new TLS files. |
-| `leaf` | `jwt`, and an account left the mount | Restarts `nats-server`, because it keeps a removed account loaded until it restarts. |
 | Both | `tls` | Sends `SIGHUP`. `nats-server` reloads the TLS files in place. |
-| `server` | `jwt` | Sends `SIGHUP`. |
-| `leaf` | `jwt` only, no account removed | Sends no signal. The JWT files are already copied, and the claims push 3 seconds later tells the running server about them. |
+| Both | `jwt` only | Sends no signal. The claims sync sends the changes to the running server. A leaf restarts only in the cases listed in [When a leaf still restarts](accounts.md#when-a-leaf-still-restarts). |
 | Both | `creds` only | Sends no signal. `nats-server` reads a credentials file each time it connects, so a leaf remote uses new credentials at its next connection. |
 
 ### Config check
@@ -117,4 +120,6 @@ For a restart, the wrapper sets a flag, sends `SIGINT` and waits for the child t
 | Environment defaults | `internal/config/env.go` |
 | File watcher | `internal/watch/config.go` |
 | Directory watcher | `internal/watch/dir.go` |
+| Watcher supervisor | `internal/watch/supervise.go` |
+| Claims sync | `internal/claimsync/claimsync.go` |
 | Child process, `SIGHUP`, `SIGINT` | `internal/nats/nats.go`, `internal/exec/exec.go` |

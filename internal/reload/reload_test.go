@@ -2,6 +2,7 @@ package reload
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -182,5 +183,27 @@ func TestTreeHash(t *testing.T) {
 	write("inc/a.conf", "port: 2\n")
 	if h, _ := TreeHash(dir); h == h1 {
 		t.Error("hash unchanged after an included file changed")
+	}
+}
+
+func TestVarzJetStreamStoreDir(t *testing.T) {
+	cases := []struct{ body, want string }{
+		{`{"server_id":"N","jetstream":{"config":{"store_dir":"/home/runner/data/jetstream"}}}`, "/home/runner/data"},
+		{`{"server_id":"N","jetstream":{"config":{"store_dir":"/tmp/other"}}}`, "/tmp/other"},
+		{`{"server_id":"N","jetstream":{}}`, ""},
+		{`{"server_id":"N"}`, ""},
+	}
+	for _, c := range cases {
+		var v Varz
+		if err := json.Unmarshal([]byte(c.body), &v); err != nil {
+			t.Fatal(err)
+		}
+		if got := v.JetStreamStoreDir(); got != c.want {
+			t.Errorf("JetStreamStoreDir(%s) = %q, want %q", c.body, got, c.want)
+		}
+	}
+	var nilVarz *Varz
+	if nilVarz.JetStreamStoreDir() != "" {
+		t.Error("nil Varz returned a store dir")
 	}
 }

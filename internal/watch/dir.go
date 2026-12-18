@@ -2,7 +2,7 @@ package watch
 
 import (
 	"context"
-	"log"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,24 +13,25 @@ import (
 )
 
 // Dir watches basePath (and immediate subdirs) for changes. On any create/write/remove
-// (after debounce), it calls onReload. Runs until ctx is canceled.
-// If basePath does not exist, the watcher returns without error (caller may start it when dir appears).
-func Dir(ctx context.Context, basePath string, debounce time.Duration, onReload func()) {
+// (after debounce), it calls onReload. It returns nil when ctx is canceled, ErrGone when
+// basePath is removed or renamed, and any other error that stops the watch. Run it under
+// Supervise to start it again.
+func Dir(ctx context.Context, basePath string, debounce time.Duration, onReload func()) error {
 	if debounce <= 0 {
 		debounce = defaultDebounce
 	}
+	basePath = filepath.Clean(basePath)
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Printf("ERROR: Failed to create fsnotify watcher for dir %s: %v", basePath, err)
-		return
+		return fmt.Errorf("create watcher: %w", err)
 	}
 	defer watcher.Close()
 
 	if err := watcher.Add(basePath); err != nil {
-		if !os.IsNotExist(err) {
-			log.Printf("ERROR: Failed to add watch on %s: %v", basePath, err)
+		if os.IsNotExist(err) {
+			return ErrGone
 		}
-		return
+		return fmt.Errorf("watch %s: %w", basePath, err)
 	}
 
 	subdirs := make(map[string]struct{})
@@ -79,12 +80,15 @@ func Dir(ctx context.Context, basePath string, debounce time.Duration, onReload 
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case event, ok := <-watcher.Events:
 			if !ok {
-				return
+				return errClosed
 			}
-			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove) != 0 {
+			if filepath.Clean(event.Name) == basePath && event.Op&(fsnotify.Remove|fsnotify.Rename) != 0 {
+				return ErrGone
+			}
+			if event.Op&(fsnotify.Create|fsnotify.Write|fsnotify.Remove|fsnotify.Rename) != 0 {
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() && event.Op == fsnotify.Create {
 					addSubdir(event.Name)
 				}
@@ -92,9 +96,10 @@ func Dir(ctx context.Context, basePath string, debounce time.Duration, onReload 
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
-				return
+				return errClosed
 			}
-			log.Printf("ERROR: Dir watcher error: %v", err)
+			// An overflow or a backend error means events were lost: start again.
+			return err
 		}
 	}
 }

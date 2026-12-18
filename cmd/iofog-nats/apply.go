@@ -39,6 +39,8 @@ type configApplier struct {
 	fromSnapshot atomic.Bool
 	// lastHash is the config state last seen; only the coalescer goroutine uses it.
 	lastHash [32]byte
+	// lastFiles is the content of NATS_CONF and NATS_ACCOUNTS last seen by the resync.
+	lastFiles [32]byte
 }
 
 func newConfigApplier(natsConf, natsAccounts string, server *nats.Server) *configApplier {
@@ -51,7 +53,36 @@ func newConfigApplier(natsConf, natsAccounts string, server *nats.Server) *confi
 	if h, err := a.stateHash(); err == nil {
 		a.lastHash = h
 	}
+	if h, err := a.filesHash(); err == nil {
+		a.lastFiles = h
+	}
 	return a
+}
+
+// filesHash hashes NATS_CONF and NATS_ACCOUNTS only. The periodic resync uses it, so
+// that other files in the config directory (logs, data) never cause a reload check.
+func (a *configApplier) filesHash() ([32]byte, error) {
+	var buf []byte
+	for _, p := range []string{a.natsConf, a.natsAccounts} {
+		data, err := os.ReadFile(p) // #nosec G304 -- NATS_CONF and NATS_ACCOUNTS contract paths
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return [32]byte{}, err
+		}
+		sum := sha256.Sum256(data)
+		buf = append(buf, sum[:]...)
+	}
+	return sha256.Sum256(buf), nil
+}
+
+// filesChanged reports whether NATS_CONF or NATS_ACCOUNTS changed since the last resync.
+// Unreadable files count as unchanged: the watchers report real changes.
+func (a *configApplier) filesChanged() bool {
+	h, err := a.filesHash()
+	if err != nil || h == a.lastFiles {
+		return false
+	}
+	a.lastFiles = h
+	return true
 }
 
 // stateHash hashes every file of the config directory, so a change to an included file

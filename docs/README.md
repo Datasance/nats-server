@@ -8,25 +8,26 @@ audience: operator
 
 The NATS image runs the upstream `nats-server` for the messaging layer, on the control plane and on Edgelet nodes. These pages describe the wrapper process, `iofog-nats`, and how it turns file changes into reloads, restarts and account updates. They are for operators who run the image and for contributors who work on the wrapper.
 
-`iofog-nats` is the container entrypoint. It starts `nats-server` as a child process, watches the files the platform mounts into the container, and applies changes with `SIGHUP`, a restart or a JWT sync. The same binary runs everywhere. It has no platform-specific code path: the platforms differ only in who writes the files.
+`iofog-nats` is the container entrypoint. It starts `nats-server` as a child process, watches the files the platform mounts into the container, and applies changes with a reload, a restart or claims sent to the server. The same binary runs everywhere. It has no platform-specific code path: the platforms differ only in who writes the files.
 
 ## How a change is applied
 
-| Mode | Change | Result |
-| --- | --- | --- |
-| `server` | Any watched file | `SIGHUP`. `nats-server` reloads in place. |
-| `leaf` | TLS certificates | `SIGHUP` |
-| `leaf` | Server config, accounts file or credentials | `SIGINT`, then the wrapper starts `nats-server` again |
-| `leaf` | Account JWTs only | No signal. The wrapper pushes the new claims to the server. |
+| Change | Result, in `server` and `leaf` mode |
+| --- | --- |
+| Server config or accounts file | Checked with `nats-server -t --test_reload` against the loaded config, then reloaded, restarted or, when invalid, not applied. |
+| TLS certificates | `SIGHUP` |
+| Credentials | No signal. `nats-server` reads them at each connect. |
+| Account JWTs | Sent to the server on `$SYS.REQ.CLAIMS.UPDATE`. |
+| Delete claims | Sent to the server on `$SYS.REQ.CLAIMS.DELETE`; the account is locked out without a restart. |
 
-After an account JWT change, both modes also purge JetStream data of removed accounts and push every account JWT to the server. [Reload](reload.md) has the full rules.
+A leaf restarts for an account change only when the server would otherwise keep a removed account. After an account JWT change, both modes also purge JetStream data of removed accounts after a grace period. [Reload](reload.md) and [Accounts](accounts.md) have the full rules.
 
 ## Pages
 
 - [NATS deployment](deployment.md): where the image runs, and the files and variables the Controller and the Kubernetes operator give it.
 - [NATS configuration](configuration.md): the environment variables, the image file system and the published images.
 - [NATS reload](reload.md): startup, the watched paths and how each change is applied.
-- [NATS accounts](accounts.md): JWT sync, JetStream account purge and claims push.
+- [NATS accounts](accounts.md): the resolver directory, account JWTs and delete claims, and the JetStream account purge.
 - [Operate NATS](operations.md): common changes from end to end, the log lines for each step, and what the wrapper doesn't do.
 
 ## Versions
