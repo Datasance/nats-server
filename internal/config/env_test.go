@@ -340,3 +340,79 @@ func TestParseJetStreamStoreDirSkipsQuotedBraces(t *testing.T) {
 		t.Fatalf("store_dir = %q, want /q", got)
 	}
 }
+
+func TestGetNatsClientURL(t *testing.T) {
+	tests := []struct {
+		name, url, ca, mqttCert, tlsDir string
+		wantURL, wantCA                 string
+		wantDefault                     bool
+	}{
+		{name: "nothing set", wantURL: "nats://127.0.0.1:4222", wantDefault: true},
+		{name: "CA turns TLS on", ca: "/ca/ca.crt", wantURL: "tls://127.0.0.1:4222", wantCA: "/ca/ca.crt", wantDefault: true},
+		{name: "relative CA", ca: "mqtt/ca.crt", tlsDir: "/certs", wantURL: "tls://127.0.0.1:4222", wantCA: "/certs/mqtt/ca.crt", wantDefault: true},
+		{name: "CA of the MQTT certificate", mqttCert: "nats-mqtt-server-a", tlsDir: "/certs", wantURL: "tls://127.0.0.1:4222", wantCA: "/certs/nats-mqtt-server-a/ca.crt", wantDefault: true},
+		{name: "explicit CA wins", ca: "/ca/ca.crt", mqttCert: "nats-mqtt-server-a", wantURL: "tls://127.0.0.1:4222", wantCA: "/ca/ca.crt", wantDefault: true},
+		{name: "explicit URL wins", url: "nats://127.0.0.1:4333", ca: "/ca/ca.crt", wantURL: "nats://127.0.0.1:4333", wantCA: "/ca/ca.crt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvNatsClientURL, tt.url)
+			t.Setenv(EnvNatsCAPath, tt.ca)
+			t.Setenv(EnvNatsMQTTCertName, tt.mqttCert)
+			t.Setenv(EnvNatsTLSDir, tt.tlsDir)
+			url, isDefault := GetNatsClientURL()
+			if url != tt.wantURL || isDefault != tt.wantDefault || GetNatsCAPath() != tt.wantCA {
+				t.Fatalf("url=%q default=%t ca=%q, want %q %t %q", url, isDefault, GetNatsCAPath(), tt.wantURL, tt.wantDefault, tt.wantCA)
+			}
+		})
+	}
+}
+
+func TestReadJetStreamStore(t *testing.T) {
+	const unknown = "<unknown>"
+	tests := []struct {
+		name, conf, env     string
+		wantDir, wantDomain string // wantDir "" means not found
+	}{
+		{name: "server template", conf: "port: 4222\njetstream: {\n  store_dir: /data\n  domain: \"iofog\"\n  key: \"a}b\"\n}\n", wantDir: "/data", wantDomain: "iofog"},
+		{name: "one line, other case", conf: `jetstream { Store_Dir = "/data", Domain = edge-1 }`, wantDir: "/data", wantDomain: "edge-1"},
+		{name: "short store key", conf: `jetstream { max_file_store: 1G, store: /data }`, wantDir: "/data"},
+		{name: "no domain", conf: `jetstream { store_dir: /data }`, wantDir: "/data"},
+		{name: "relative dir", conf: `jetstream { store_dir: "js" }`, wantDir: "/work/js"},
+		{name: "variables", conf: `jetstream { store_dir: $TEST_JS_DIR, domain: $TEST_JS_DOMAIN }`, wantDir: "/from-env", wantDomain: "env-domain"},
+		{name: "quoted variable is text", conf: `jetstream { store_dir: /data, domain: "$TEST_JS_DOMAIN" }`, wantDir: "/data", wantDomain: "$TEST_JS_DOMAIN"},
+		{name: "unset variable", conf: `jetstream { store_dir: /data, domain: $TEST_JS_UNSET }`, wantDir: "/data", wantDomain: unknown},
+		{name: "include in the block", conf: "jetstream {\n store_dir: /data\n include ./js.conf\n}", wantDir: "/data", wantDomain: unknown},
+		{name: "commented domain", conf: "jetstream {\n store_dir: /data\n # domain: old\n}", wantDir: "/data"},
+		{name: "config wins over the environment", conf: `jetstream { store_dir: /data }`, env: "/other", wantDir: "/data"},
+		{name: "directory from the environment", conf: `jetstream { max_mem: 1G }`, env: "/other", wantDir: "/other"},
+		{name: "account block only", conf: `accounts { A { jetstream { store_dir: /data } } }`, env: "/other"},
+		{name: "account block before the server block", conf: "accounts { A { jetstream: { max_mem: 1 } } }\njetstream { store_dir: /data, domain: d }", wantDir: "/data", wantDomain: "d"},
+		{name: "off", conf: "port: 4222", env: "/other"},
+	}
+	t.Setenv("TEST_JS_DIR", "/from-env")
+	t.Setenv("TEST_JS_DOMAIN", "env-domain")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(EnvNatsJetStreamStoreDir, tt.env)
+			conf := filepath.Join(t.TempDir(), "server.conf")
+			if err := os.WriteFile(conf, []byte(tt.conf), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, ok := ReadJetStreamStore(conf, "/work")
+			if ok != (tt.wantDir != "") {
+				t.Fatalf("ok = %t, store %+v", ok, st)
+			}
+			if !ok {
+				return
+			}
+			domain := unknown
+			if st.Domain != nil {
+				domain = *st.Domain
+			}
+			if st.Dir != tt.wantDir || domain != tt.wantDomain {
+				t.Fatalf("dir=%q domain=%q, want %q %q", st.Dir, domain, tt.wantDir, tt.wantDomain)
+			}
+		})
+	}
+}

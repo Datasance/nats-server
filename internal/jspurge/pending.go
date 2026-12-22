@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 // PendingFileName is the file, in the JetStream store directory, that records since when
@@ -143,12 +143,8 @@ func (p *Pending) save(st *pendingState) error {
 
 // ServerAccounts asks the running server for the accounts its resolver holds
 // ($SYS.REQ.CLAIMS.LIST), with the system user credentials.
-func ServerAccounts(ctx context.Context, natsURL, credsPath string) (map[string]struct{}, error) {
-	var opts []nats.Option
-	if credsPath != "" {
-		opts = append(opts, nats.UserCredentials(credsPath))
-	}
-	nc, err := nats.Connect(natsURL, opts...)
+func ServerAccounts(ctx context.Context, server natsclient.Config) (map[string]struct{}, error) {
+	nc, err := server.Connect()
 	if err != nil {
 		return nil, err
 	}

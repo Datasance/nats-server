@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 // fakeProber returns the errors in results in order, then nil.
@@ -103,7 +105,7 @@ func TestRun_notReadyResetsCount(t *testing.T) {
 }
 
 func TestNATSProber_failsWithoutServer(t *testing.T) {
-	p := &NATSProber{URL: "nats://127.0.0.1:1"}
+	p := &NATSProber{Server: natsclient.Config{URL: "nats://127.0.0.1:1"}}
 	defer p.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

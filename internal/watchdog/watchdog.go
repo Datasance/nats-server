@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 // Prober runs one liveness probe against the server.
@@ -66,7 +68,7 @@ func Run(ctx context.Context, cfg Config, p Prober, ready func() bool, onStall f
 		}
 		if !armed {
 			if !warnedUnarmed {
-				log.Printf("Watchdog: probe failed before any probe passed, not counting it (check the system user credentials and NATS_CLIENT_URL): %v", err)
+				log.Printf("Watchdog: probe failed before any probe passed, not counting it (check the system user credentials, NATS_CLIENT_URL and NATS_CA_PATH): %v", err)
 				warnedUnarmed = true
 			}
 			continue
@@ -80,12 +82,12 @@ func Run(ctx context.Context, cfg Config, p Prober, ready func() bool, onStall f
 	}
 }
 
-// NATSProber probes a nats-server with one long-lived client connection.
+// NATSProber probes a nats-server with one long-lived client connection. A probe that
+// finds the connection closed connects again.
 // Each probe publishes to its own subscription and waits for the message, then
 // asks the server for CONNZ, which touches every client connection.
 type NATSProber struct {
-	URL       string
-	CredsPath string
+	Server natsclient.Config
 
 	mu    sync.Mutex
 	nc    *nats.Conn
@@ -141,13 +143,8 @@ func (p *NATSProber) conn(ctx context.Context) (*nats.Conn, *nats.Subscription, 
 	opts := []nats.Option{
 		nats.Name("iofog-nats-watchdog"),
 		nats.Timeout(timeout),
-		nats.MaxReconnects(-1),
-		nats.ReconnectWait(time.Second),
 	}
-	if p.CredsPath != "" {
-		opts = append(opts, nats.UserCredentials(p.CredsPath))
-	}
-	nc, err := nats.Connect(p.URL, opts...)
+	nc, err := p.Server.Connect(opts...)
 	if err != nil {
 		return nil, nil, "", err
 	}

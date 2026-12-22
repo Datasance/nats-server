@@ -45,6 +45,30 @@ An empty bundle during an update doesn't delete resolver files.
 
 A change that also touches a setting that can't be reloaded, such as `server_name`, restarts `nats-server` instead.
 
+## Change the server mode or JetStream domain
+
+A JetStream store belongs to the server that wrote it. A leaf has its own JetStream domain; a clustered server shares the domain and the metadata of its cluster. A store from the other role would bring back streams and cluster state that don't belong there.
+
+Before each start of `nats-server`, the wrapper compares `NATS_SERVER_MODE` and the `domain` of the `jetstream` block with `.iofog-nats-store.json` in the store directory. If the mode or the domain differs:
+
+1. It renames `<store_dir>/jetstream` to `<store_dir>/jetstream.prev-<old mode>-<date>`. The date is UTC, as `YYYYMMDD-HHMMSS`. The copy stays in the store directory, because that is usually a mount point.
+2. It writes the new mode and domain to the marker file.
+3. It starts `nats-server`, which creates an empty store.
+4. It deletes the copy of an earlier change in the background. Only the latest copy stays, and it uses disk space until you delete it.
+
+A store without any stream isn't kept: the wrapper deletes it, and an earlier copy stays. A role change can reach the node in two steps, first the config and then the mode. The empty store made in between therefore doesn't replace the copy with your data.
+
+The streams aren't migrated. Changing the mode back doesn't restore the copy either: the current store is moved aside in turn, and the older copy is deleted. Save a copy you need before you change the mode again.
+
+To go back to a copy, first restore the old mode and domain. Then stop the container, replace the `jetstream` folder with the copy, and start the container.
+
+The wrapper leaves the store as it is when:
+
+- there is no marker file yet, for example at the first start after an upgrade from a version without this check. The store is taken as belonging to the current mode and domain;
+- the server config has no top-level `jetstream { ... }` block. An include file isn't followed;
+- the domain can't be read, because it is a `$VARIABLE` that isn't in the environment. The mode is still compared;
+- the marker file can't be read or the store can't be renamed. The wrapper logs an error.
+
 ## Log lines
 
 | Log text | Meaning |
@@ -72,6 +96,11 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `Watch <name>: waiting for <path>` | The watched path doesn't exist yet; the watcher starts when it appears. |
 | `Watch <name>: <path> is gone, watching again when it is back` | The watched directory was removed or replaced. |
 | `ERROR: Watch <name>: watcher stopped (...), starting it again in <time>` | The watcher failed; it is started again. |
+| `The local nats-server offers no TLS on ..., connecting without it` | The wrapper has a CA for the client port, but the port has no `tls` block. |
+| `JetStream store: changed from ..., starting with an empty store; the old one is kept in ...` | The server mode or the JetStream domain changed. |
+| `JetStream store: changed from ..., starting with an empty store; the old one had no streams and is deleted` | As above, with nothing to keep. |
+| `JetStream store: deleted ...` | The copy of an earlier change, or a store without streams, was deleted. |
+| `ERROR: JetStream store: checking ... for a mode or domain change: ...` | `nats-server` starts with the store as it is. If the marker file is unreadable, delete it. |
 | `JetStream purge: enabled=..., grace=...` | The purge settings at startup. |
 | `NATS_SYS_USER_CRED_PATH unset, JetStream data of removed accounts will not be purged` | The purge has no system user. |
 | `JetStream account reconciliation: store_dir=... without_jwt=N` | The purge check listed the accounts. A periodic check logs only when N isn't 0. |
@@ -89,7 +118,7 @@ A change that also touches a setting that can't be reloaded, such as `server_nam
 | `Watchdog: probing ... every ...` | The watchdog is on, with these settings. |
 | `Watchdog: off, ...` | The watchdog is off: `NATS_WATCHDOG_INTERVAL` is `0` or `NATS_SYS_USER_CRED_PATH` is unset. |
 | `Watchdog: first probe passed, watching nats-server` | Failures count from now on. |
-| `Watchdog: probe failed before any probe passed, not counting it ...` | The probe has never passed since the start. Check the system user credentials and `NATS_CLIENT_URL`. |
+| `Watchdog: probe failed before any probe passed, not counting it ...` | The probe has never passed since the start. Check the system user credentials, `NATS_CLIENT_URL` and `NATS_CA_PATH`. |
 | `Watchdog: probe N/M failed: ...` | One probe failed. |
 | `Watchdog: nats-server responds again after N failed probe(s)` | A probe passed after failures; the count starts again. |
 | `Watchdog: nats-server not responding after N probes ...` | The watchdog restarts `nats-server`. A goroutine dump starting with `SIGQUIT: quit` follows. |

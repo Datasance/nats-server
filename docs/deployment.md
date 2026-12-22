@@ -92,7 +92,7 @@ The Controller sets these variables on the microservice. The values are the cont
 | `NATS_JETSTREAM_STORE_DIR` | `/home/runner/data` |
 | `NATS_MONITOR_PORT` | The instance HTTP port (default `8222`) |
 | `NATS_SERVER_PORT`, `NATS_LEAF_PORT`, `NATS_CLUSTER_PORT`, `NATS_MQTT_PORT`, `NATS_HTTP_PORT` | Listener ports. The wrapper doesn't read them. A config file can still reference them. |
-| `NATS_CERT_NAME`, `NATS_MQTT_CERT_NAME` | Certificate folder names under `NATS_TLS_DIR`, used when the Controller renders `server.conf`. The wrapper doesn't read them. |
+| `NATS_CERT_NAME`, `NATS_MQTT_CERT_NAME` | Certificate folder names under `NATS_TLS_DIR`, used when the Controller renders `server.conf`. The wrapper reads only `NATS_MQTT_CERT_NAME`, for the default of [`NATS_CA_PATH`](configuration.md#tls-for-the-wrappers-own-connections). |
 | `JETSTREAM_KEY`, `JETSTREAM_PREV_KEY` | JetStream encryption key material, read by `nats-server` through the config. The wrapper doesn't read them. |
 
 | Source | Container path | Access |

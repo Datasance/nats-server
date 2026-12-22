@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 const (
@@ -102,12 +102,8 @@ func readDirNames(dir string) ([]string, error) {
 
 // PurgeAccount calls the JetStream Account Purge API for the given account using system credentials.
 // Subject: $JS.API.ACCOUNT.PURGE.{accountName}, body: {}. Returns nil if the server reports success (initiated: true or no error).
-func PurgeAccount(ctx context.Context, natsURL, credsPath, accountName string) error {
-	var opts []nats.Option
-	if credsPath != "" {
-		opts = append(opts, nats.UserCredentials(credsPath))
-	}
-	nc, err := nats.Connect(natsURL, opts...)
+func PurgeAccount(ctx context.Context, server natsclient.Config, accountName string) error {
+	nc, err := server.Connect()
 	if err != nil {
 		return err
 	}

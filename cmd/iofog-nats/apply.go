@@ -197,7 +197,7 @@ func (a *configApplier) reload(ctx context.Context, leaf, checked bool) bool {
 		if before != nil {
 			expectID = before.ServerID
 		}
-		err := reload.Request(ctx, config.GetNatsClientURL(), credsPath, expectID, reloadRequestTimeout)
+		err := reload.Request(ctx, natsClient(), expectID, reloadRequestTimeout)
 		var se *reload.ServerError
 		switch {
 		case err == nil:

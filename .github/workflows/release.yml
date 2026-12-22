@@ -78,7 +78,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Internal staging tag; merged into :semver/:latest/:main by publish-manifest.
+      # Internal staging tag; merged into :semver (and :latest/:main for a final tag) by publish-manifest.
       - name: Build and push UBI image
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
@@ -133,7 +133,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Internal staging tag; merged into :semver/:latest/:main by publish-manifest.
+      # Internal staging tag; merged into :semver (and :latest/:main for a final tag) by publish-manifest.
       - name: Build and push edge image
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
         with:
@@ -189,10 +189,14 @@ jobs:
       # Combine UBI (amd64, arm64) + edge (arm/v7, riscv64) into public release tags.
       - name: Create unified manifest
         run: |
-          docker buildx imagetools create \
-            -t "${NATS_CONTAINER_IMAGE}:${SEMVER}" \
-            -t "${NATS_CONTAINER_IMAGE}:latest" \
-            -t "${NATS_CONTAINER_IMAGE}:main" \
+          set -euo pipefail
+          tags=(-t "${NATS_CONTAINER_IMAGE}:${SEMVER}")
+          # Final tags are vX.Y.Z and the wrapper-only vX.Y.Z-N. A pre-release such as
+          # vX.Y.Z-rc.1 publishes only its own tag.
+          if [[ "${SEMVER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+)?$ ]]; then
+            tags+=(-t "${NATS_CONTAINER_IMAGE}:latest" -t "${NATS_CONTAINER_IMAGE}:main")
+          fi
+          docker buildx imagetools create "${tags[@]}" \
             "${NATS_CONTAINER_IMAGE}:${SEMVER}-ubi" \
             "${NATS_CONTAINER_IMAGE}:${SEMVER}-edge"
 
