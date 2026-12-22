@@ -100,5 +100,7 @@ The check runs 3 seconds after startup, 3 seconds after each change that include
 | Resolver directory before start, claims while running | `internal/claimsync/claimsync.go` |
 | `$SYS.REQ.CLAIMS.UPDATE` and `$SYS.REQ.CLAIMS.DELETE` | `internal/claimsync/client.go` |
 | JetStream account purge | `internal/jspurge/jspurge.go`, `internal/jspurge/reconcile.go` |
+| Store moved aside on a mode or domain change | `internal/jsstore/jsstore.go` |
+| TLS for the wrapper's own connections | `internal/natsclient/natsclient.go` |
 | Purge grace period and state file | `internal/jspurge/pending.go` |
 | Store directory lookup | `cmd/iofog-nats/main.go` (`jetStreamStoreDir`), `internal/config/env.go` |

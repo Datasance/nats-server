@@ -23,6 +23,8 @@ const (
 	EnvNatsMonitorPort           = "NATS_MONITOR_PORT"
 	EnvNatsSysUserCredPath       = "NATS_SYS_USER_CRED_PATH" // #nosec G101 -- env var name, not a credential
 	EnvNatsClientURL             = "NATS_CLIENT_URL"
+	EnvNatsCAPath                = "NATS_CA_PATH"
+	EnvNatsMQTTCertName          = "NATS_MQTT_CERT_NAME"
 	EnvNatsJetStreamStoreDir     = "NATS_JETSTREAM_STORE_DIR"
 	EnvNatsWatchdogInterval      = "NATS_WATCHDOG_INTERVAL"
 	EnvNatsWatchdogTimeout       = "NATS_WATCHDOG_TIMEOUT"
@@ -43,6 +45,7 @@ const (
 	DefaultNatsServerBin         = "/home/runner/bin/nats-server"
 	DefaultNatsMonitorPort       = 8222
 	DefaultNatsClientURL         = "nats://127.0.0.1:4222"
+	DefaultNatsClientTLSURL      = "tls://127.0.0.1:4222"
 	DefaultWatchdogInterval      = 30 * time.Second
 	DefaultWatchdogTimeout       = 10 * time.Second
 	DefaultWatchdogFailures      = 3
@@ -155,12 +158,36 @@ func GetNatsSysUserCredPath() string {
 	return filepath.Join(GetNatsCredsDir(), p)
 }
 
-// GetNatsClientURL returns the NATS client URL from NATS_CLIENT_URL, or DefaultNatsClientURL (nats://127.0.0.1:4222) if unset.
-func GetNatsClientURL() string {
-	if u := os.Getenv(EnvNatsClientURL); u != "" {
-		return u
+// GetNatsCAPath returns the file with the CA certificates for the wrapper's own client
+// connections from NATS_CA_PATH. A relative path is resolved against NATS_TLS_DIR.
+// If unset, it is ca.crt in the MQTT certificate folder, NATS_TLS_DIR/NATS_MQTT_CERT_NAME,
+// because the client port uses the MQTT certificate. Returns empty string if both are unset.
+func GetNatsCAPath() string {
+	p := os.Getenv(EnvNatsCAPath)
+	if p == "" {
+		name := os.Getenv(EnvNatsMQTTCertName)
+		if name == "" {
+			return ""
+		}
+		p = filepath.Join(name, "ca.crt")
 	}
-	return DefaultNatsClientURL
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(GetNatsTLSDir(), p)
+}
+
+// GetNatsClientURL returns the NATS client URL from NATS_CLIENT_URL. If unset, it returns
+// the default for the local server, DefaultNatsClientTLSURL when a CA is known (GetNatsCAPath) and
+// DefaultNatsClientURL otherwise, and true.
+func GetNatsClientURL() (url string, isDefault bool) {
+	if u := os.Getenv(EnvNatsClientURL); u != "" {
+		return u, false
+	}
+	if GetNatsCAPath() != "" {
+		return DefaultNatsClientTLSURL, true
+	}
+	return DefaultNatsClientURL, true
 }
 
 // GetJetStreamStoreDir returns the JetStream store directory. If NATS_JETSTREAM_STORE_DIR is set, uses it
@@ -272,6 +299,13 @@ func braceBody(s string) string {
 
 // storeDirInBlock finds store_dir at the top level of a jetstream block body.
 func storeDirInBlock(body string) string {
+	v, _, _ := valueInBlock(body, "store_dir")
+	return v
+}
+
+// valueInBlock finds key (in any case, as nats-server reads it) at the top level of a
+// block body, and reports whether its value is quoted.
+func valueInBlock(body, key string) (value string, quoted, found bool) {
 	depth := 0
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
@@ -288,33 +322,124 @@ func storeDirInBlock(body string) string {
 			depth--
 			continue
 		}
-		if depth != 0 || !strings.HasPrefix(body[i:], "store_dir") {
+		if depth != 0 || len(body)-i < len(key) || !strings.EqualFold(body[i:i+len(key)], key) {
 			continue
 		}
 		if i > 0 && isConfKeyChar(body[i-1]) {
 			continue
 		}
-		rest := body[i+len("store_dir"):]
+		rest := body[i+len(key):]
 		if rest == "" || isConfKeyChar(rest[0]) {
 			continue
 		}
 		rest = strings.TrimLeft(rest, " \t:=")
 		if rest == "" {
-			return ""
+			return "", false, true
 		}
 		if q := rest[0]; q == '"' || q == '\'' {
 			if end := strings.IndexByte(rest[1:], q); end >= 0 {
-				return rest[1 : 1+end]
+				return rest[1 : 1+end], true, true
 			}
-			return ""
+			return "", true, true
 		}
 		end := strings.IndexAny(rest, " \t\r\n,;}")
 		if end < 0 {
 			end = len(rest)
 		}
-		return rest[:end]
+		return rest[:end], false, true
 	}
-	return ""
+	return "", false, false
+}
+
+// JetStreamStore is the JetStream store a server config describes.
+type JetStreamStore struct {
+	Dir string // store_dir, absolute
+	// Domain is the JetStream domain, "" for none. nil means it could not be read.
+	Domain *string
+}
+
+// ReadJetStreamStore reads the store directory and the domain from the jetstream block of
+// the server config, before nats-server runs. A relative store_dir is resolved against
+// workDir, the working directory of nats-server. An unquoted $VARIABLE is read from the
+// environment. NATS_JETSTREAM_STORE_DIR is used when the block has no readable store_dir.
+// It reports false when the config has no top-level jetstream block (JetStream is off, or
+// the block is in an include file, which is not followed) or no directory is known.
+func ReadJetStreamStore(confPath, workDir string) (JetStreamStore, bool) {
+	var st JetStreamStore
+	data, err := os.ReadFile(confPath) // #nosec G304 -- server config path from NATS_CONF contract
+	if err != nil {
+		return st, false
+	}
+	body, ok := topLevelBlock(stripConfComments(string(data)), "jetstream")
+	if !ok {
+		return st, false
+	}
+	for _, key := range []string{"store_dir", "storedir", "store"} { // the names nats-server accepts
+		if v, ok := blockValue(body, key); ok && v != "" {
+			st.Dir = v
+			break
+		}
+	}
+	if st.Dir == "" {
+		st.Dir = os.Getenv(EnvNatsJetStreamStoreDir)
+	}
+	if st.Dir == "" {
+		return st, false
+	}
+	if !filepath.IsAbs(st.Dir) {
+		st.Dir = filepath.Join(workDir, st.Dir)
+	}
+	if v, ok := blockValue(body, "domain"); ok {
+		st.Domain = &v
+	}
+	return st, true
+}
+
+// blockValue returns the value of key in a block body, "" when the key isn't there. It
+// reports false when the value can't be known: a variable that isn't in the environment,
+// no value on the same line, or a missing key in a block that includes another file.
+func blockValue(body, key string) (string, bool) {
+	v, quoted, found := valueInBlock(body, key)
+	if !found {
+		_, _, include := valueInBlock(body, "include")
+		return "", !include
+	}
+	if name, isVar := strings.CutPrefix(v, "$"); isVar && !quoted {
+		return os.LookupEnv(name)
+	}
+	return v, v != "" || quoted
+}
+
+// topLevelBlock returns the body of the block named key at the top level of a config
+// without comments.
+func topLevelBlock(src, key string) (string, bool) {
+	depth := 0
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '"', '\'':
+			if end := strings.IndexByte(src[i+1:], src[i]); end >= 0 {
+				i += end + 1
+			}
+			continue
+		case '{':
+			depth++
+			continue
+		case '}':
+			depth--
+			continue
+		}
+		if depth != 0 || len(src)-i < len(key) || !strings.EqualFold(src[i:i+len(key)], key) {
+			continue
+		}
+		if i > 0 && isConfKeyChar(src[i-1]) {
+			continue
+		}
+		rest := strings.TrimLeft(src[i+len(key):], " \t\r\n:=")
+		if strings.HasPrefix(rest, "{") {
+			return braceBody(rest), true
+		}
+	}
+	return "", false
 }
 
 func isConfKeyChar(c byte) bool {

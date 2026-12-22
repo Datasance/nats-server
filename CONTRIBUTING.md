@@ -89,7 +89,7 @@ Container images publish **only** on **`v*`** git tags (not ordinary `develop` p
 
 1. Merge to **`develop`** on both remotes at the **same SHA**.
 2. Create identical annotated tags (e.g. **`v2.14.5`**) on both remotes and push.
-3. Verify both **release.yml** workflows succeed and tags `:semver`, `:latest`, `:main` exist on each registry.
+3. Verify both **release.yml** workflows succeed and the `:semver` tag exists on each registry. A final tag (`vX.Y.Z`, or `vX.Y.Z-N` for a wrapper-only release) also moves `:latest` and `:main`; a pre-release tag does not.
 
 Record published image digests in CHANGELOG release notes when tagging.
 

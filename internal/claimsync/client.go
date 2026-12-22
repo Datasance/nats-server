@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 const (
@@ -15,12 +17,11 @@ const (
 	claimsDeleteSubject = "$SYS.REQ.CLAIMS.DELETE"
 )
 
-// NATSClient sends claims to nats-server as the system user. It connects on first use
-// and keeps the connection.
+// NATSClient sends claims to nats-server as the system user. It connects on first use,
+// keeps the connection, and connects again once it is closed.
 type NATSClient struct {
-	URL       string
-	CredsPath string
-	Timeout   time.Duration
+	Server  natsclient.Config
+	Timeout time.Duration
 
 	mu sync.Mutex
 	nc *nats.Conn
@@ -52,9 +53,9 @@ func (c *NATSClient) conn() (*nats.Conn, error) {
 	if c.nc != nil && !c.nc.IsClosed() {
 		return c.nc, nil
 	}
-	// No reconnect buffer: while nats-server restarts, a request fails at once instead of
-	// waiting for its timeout, so a sync never holds up the restart.
-	nc, err := nats.Connect(c.URL, nats.UserCredentials(c.CredsPath), nats.Name("iofog-nats claims"), nats.ReconnectBufSize(-1))
+	// The connection closes when nats-server restarts, so a request fails at once instead
+	// of waiting for its timeout, and a sync never holds up the restart.
+	nc, err := c.Server.Connect(nats.Name("iofog-nats claims"))
 	if err != nil {
 		return nil, err
 	}

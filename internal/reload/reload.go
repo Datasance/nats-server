@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 )
 
 // Verdict is the result of Check.
@@ -328,12 +330,8 @@ func RestartNeeded(err error) bool {
 //
 // When expectID is not empty, a server with another ID (NATS_CLIENT_URL reaching another
 // server) is not asked, and an error is returned.
-func Request(ctx context.Context, url, credsPath, expectID string, timeout time.Duration) error {
-	opts := []nats.Option{nats.Name("iofog-nats-reload"), nats.Timeout(timeout)}
-	if credsPath != "" {
-		opts = append(opts, nats.UserCredentials(credsPath))
-	}
-	nc, err := nats.Connect(url, opts...)
+func Request(ctx context.Context, server natsclient.Config, expectID string, timeout time.Duration) error {
+	nc, err := server.Connect(nats.Name("iofog-nats-reload"), nats.Timeout(timeout))
 	if err != nil {
 		return err
 	}
@@ -343,7 +341,7 @@ func Request(ctx context.Context, url, credsPath, expectID string, timeout time.
 		return errors.New("no server ID")
 	}
 	if expectID != "" && id != expectID {
-		return fmt.Errorf("%s reaches server %s, not the local server %s", url, id, expectID)
+		return fmt.Errorf("%s reaches server %s, not the local server %s", server.URL, id, expectID)
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

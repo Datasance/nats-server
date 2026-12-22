@@ -29,7 +29,8 @@ How the wrapper starts `nats-server`, watches those mounts, and applies changes 
 | `NATS_SERVER_BIN`   | `/home/runner/bin/nats-server` | Path to the nats-server binary (override for local dev, e.g. `nats-server`). |
 | `NATS_MONITOR_PORT` | `8222`                    | HTTP monitoring port (nats-server `-m`). Set to `0` to disable.             |
 | `NATS_SYS_USER_CRED_PATH` | (none)              | Path to system account user credentials file. If not absolute, resolved relative to `NATS_CREDS_DIR`. When set, the wrapper sends account JWTs and delete claims to the running server, calls the JetStream Account Purge API for accounts removed from the resolver (see below), applies reloadable config changes with a `$SYS.REQ.SERVER.<id>.RELOAD` request, and runs the watchdog. Unset: reloads use SIGHUP, and account changes reach nats-server at its next start. |
-| `NATS_CLIENT_URL`   | `nats://127.0.0.1:4222` | URL the wrapper uses for the purge, the account claims, the reload request and the watchdog. It must reach the local server, not a cluster address. |
+| `NATS_CLIENT_URL`   | `nats://127.0.0.1:4222`, or `tls://127.0.0.1:4222` when a CA is known (`NATS_CA_PATH`) | URL the wrapper uses for the purge, the account claims, the reload request and the watchdog. It must reach the local server, not a cluster address. |
+| `NATS_CA_PATH`      | `$NATS_TLS_DIR/$NATS_MQTT_CERT_NAME/ca.crt` when `NATS_MQTT_CERT_NAME` is set, else none | CA certificate (PEM) the wrapper trusts for its own connections to nats-server. If not absolute, resolved relative to `NATS_TLS_DIR`. When a CA is known, the wrapper connects with TLS (see below). |
 | `NATS_JETSTREAM_STORE_DIR` | (none)            | JetStream store directory (same as `jetstream.store_dir` in server config). If unset, the wrapper reads it from the running server's `/varz`, then tries to parse it from the server config file. |
 | `NATS_WATCHDOG_INTERVAL` | `30s`               | Time between watchdog probes (a Go duration). `0` turns the watchdog off. The watchdog also needs `NATS_SYS_USER_CRED_PATH`. |
 | `NATS_WATCHDOG_TIMEOUT` | `10s`                | Time limit for one watchdog probe. |
@@ -47,11 +48,16 @@ The server config file may use **environment variable placeholders** (e.g. `$SER
 
 - **Server config**: Mount the NATS server config file at `NATS_CONF`. It may `include` the account file and reference cert paths under `NATS_TLS_DIR`.
 - **Account config**: Mount at `NATS_ACCOUNTS` (or include it from the server config via a relative path).
+- **JetStream store**: a volume at `store_dir`. The wrapper keeps a marker file there (see below).
 - **TLS certs**: Mount TLS material (e.g. `ca.crt`, `tls.crt`, `tls.key`) under `NATS_TLS_DIR` (or subdirs). Paths in the server config should match the mount location.
 
 ## Reload behaviour
 
 The wrapper watches `NATS_CONF`, `NATS_ACCOUNTS`, `NATS_TLS_DIR`, `NATS_JWT_MOUNT_DIR` and `NATS_CREDS_DIR`. A watcher starts when its path appears and is started again when it fails or its directory is replaced, and every minute the wrapper compares the watched files with what it last applied, so a missed event is still handled. Each change to `NATS_CONF` or `NATS_ACCOUNTS` is checked against the config the running server loaded, with `nats-server -t --test_reload`, in **server** and **leaf** mode. A change that can be reloaded is applied with a reload request (`$SYS.REQ.SERVER.<id>.RELOAD`, falling back to **SIGHUP**), so leaf remote changes no longer restart the server. A change that needs a restart gets **SIGINT** and a restart. An invalid config is logged and not applied; nats-server keeps running with the loaded config. TLS changes send **SIGHUP**. Creds changes send nothing, because nats-server reads credentials files at each connect. See [docs/reload.md](docs/reload.md).
+
+## TLS on the client port
+
+When the client port of nats-server has a `tls` block, the wrapper needs its CA: `NATS_CA_PATH`, or by default the `ca.crt` next to the MQTT certificate (`NATS_MQTT_CERT_NAME`). It then connects to `tls://127.0.0.1:4222` and checks the server certificate against that CA, so the certificate must list `127.0.0.1`. If the local server offers no TLS at all, the wrapper connects without it and logs that once; a certificate it can't verify is an error and never falls back. With an explicit `NATS_CLIENT_URL`, the wrapper uses that URL and never falls back. See [docs/configuration.md](docs/configuration.md#tls-for-the-wrappers-own-connections).
 
 ## Accounts
 
@@ -64,6 +70,10 @@ When `NATS_SYS_USER_CRED_PATH` is set, the wrapper checks every `NATS_WATCHDOG_I
 ## Shutdown
 
 The wrapper handles SIGTERM and SIGINT, for example from `docker stop` or a Kubernetes pod deletion. It stops the watchdog and any restart, sends SIGTERM to nats-server (or SIGUSR2 for lame duck mode when `NATS_SHUTDOWN_LAME_DUCK=true`), and exits with nats-server's exit status. If nats-server is still running after `NATS_SHUTDOWN_TIMEOUT`, or a second signal arrives, the wrapper sends SIGKILL and exits with status `1`.
+
+## JetStream store on a mode or domain change
+
+A JetStream store belongs to the server mode (`NATS_SERVER_MODE`) and JetStream domain that wrote it. The wrapper records both in `.iofog-nats-store.json` in the store directory. When one of them differs at a start of nats-server, the wrapper renames `<store_dir>/jetstream` to `<store_dir>/jetstream.prev-<old mode>-<date>` and nats-server starts with an empty store. Only the latest such copy is kept, and a store without streams is deleted instead. See [docs/operations.md](docs/operations.md#change-the-server-mode-or-jetstream-domain).
 
 ## JetStream account purge (reconcile on account removal)
 
@@ -87,7 +97,7 @@ The check runs once after startup, after each JWT change, and every 10 minutes. 
 - **User**: non-root `runner` (uid 10000).
 - **Production binaries**: `iofog-nats` (entrypoint), `nats-server` v2.15.4, **`curl`**, and **`grep`** for in-container healthchecks. **No nats-cli** in published images.
 - **Healthcheck**: UBI has no shell — use exec form, e.g. `["CMD", "/usr/bin/curl", "-f", "http://127.0.0.1:8222/healthz"]`. Edge images include `/bin/sh` for `CMD-SHELL` (e.g. `curl … | grep -q`).
-- **Release tags** (on `v*` git tag only): `:semver` (e.g. `:2.15.4`), `:latest`, and `:main` (same digest).
+- **Release tags** (on `v*` git tag only): `:semver` (e.g. `:2.15.4`). A final tag, `vX.Y.Z` or the wrapper-only `vX.Y.Z-N`, also moves `:latest` and `:main` to the same digest; a pre-release such as `vX.Y.Z-rc.1` does not.
 
 Use **`Dockerfile.dev`** locally when you need nats-cli for debugging; it is not published to GHCR.
 

@@ -17,7 +17,9 @@ import (
 	"github.com/eclipse-iofog/nats-server/internal/claimsync"
 	"github.com/eclipse-iofog/nats-server/internal/config"
 	"github.com/eclipse-iofog/nats-server/internal/jspurge"
+	"github.com/eclipse-iofog/nats-server/internal/jsstore"
 	"github.com/eclipse-iofog/nats-server/internal/nats"
+	"github.com/eclipse-iofog/nats-server/internal/natsclient"
 	"github.com/eclipse-iofog/nats-server/internal/reload"
 	"github.com/eclipse-iofog/nats-server/internal/watch"
 	"github.com/eclipse-iofog/nats-server/internal/watchdog"
@@ -61,7 +63,7 @@ func main() {
 	// nats-server, and sends account JWTs and delete claims to the running server.
 	syncer := &claimsync.Syncer{MountDir: natsJWTMountDir, JWTDir: natsJWTDir}
 	if credsPath := config.GetNatsSysUserCredPath(); credsPath != "" {
-		client := &claimsync.NATSClient{URL: config.GetNatsClientURL(), CredsPath: credsPath, Timeout: claimsTimeout}
+		client := &claimsync.NATSClient{Server: natsClient(), Timeout: claimsTimeout}
 		defer client.Close()
 		syncer.Client = client
 	} else {
@@ -91,6 +93,7 @@ func main() {
 			log.Printf("ERROR: Claims: preparing %s from %s failed: %v", natsJWTDir, natsJWTMountDir, err)
 		}
 		conf, workDir := applier.startConfig(ctx)
+		prepareStore(conf, filepath.Dir(natsConf))
 		if err := server.Start(conf, workDir, exitCh); err != nil {
 			log.Fatalf("Failed to start NATS server: %v", err)
 		}
@@ -311,7 +314,7 @@ func main() {
 		log.Printf("Watchdog: off, %s is unset", config.EnvNatsSysUserCredPath)
 	} else {
 		cfg := watchdog.Config{Interval: interval, Timeout: config.GetWatchdogTimeout(), Failures: config.GetWatchdogFailures()}
-		prober := &watchdog.NATSProber{URL: config.GetNatsClientURL(), CredsPath: credsPath}
+		prober := &watchdog.NATSProber{Server: natsClient()}
 		limiter := &watchdog.RestartLimiter{Max: config.GetWatchdogMaxRestarts(), Window: config.GetWatchdogRestartWindow()}
 		// probedPID is the child the current probe ran against. ready and onStall run
 		// one after the other on the watchdog goroutine only.
@@ -355,7 +358,7 @@ func main() {
 				}
 			})
 		}
-		log.Printf("Watchdog: probing %s every %s (timeout %s, restart after %d failures, at most %d restarts in %s)", prober.URL, cfg.Interval, cfg.Timeout, cfg.Failures, limiter.Max, limiter.Window)
+		log.Printf("Watchdog: probing %s every %s (timeout %s, restart after %d failures, at most %d restarts in %s)", prober.Server.URL, cfg.Interval, cfg.Timeout, cfg.Failures, limiter.Max, limiter.Window)
 		go watchdog.Run(ctx, cfg, prober, ready, onStall)
 	}
 
@@ -475,6 +478,57 @@ func fileSHA256(path string) ([32]byte, error) {
 	return sha256.Sum256(data), nil
 }
 
+// natsClient returns how the wrapper's own clients reach the local nats-server.
+func natsClient() natsclient.Config {
+	url, isDefault := config.GetNatsClientURL()
+	return natsclient.Config{
+		URL:       url,
+		CAPath:    config.GetNatsCAPath(),
+		CredsPath: config.GetNatsSysUserCredPath(),
+		// The default URL is the loopback address, where plain text never leaves the host.
+		PlainFallback: isDefault,
+	}
+}
+
+// prepareStore moves the JetStream store aside when the server mode or the JetStream domain
+// changed since the store was written, and deletes the stores that are no longer needed. conf is
+// the config nats-server starts with, workDir its working directory. An error is logged
+// and nats-server starts with the store as it is.
+func prepareStore(conf, workDir string) {
+	store, ok := config.ReadJetStreamStore(conf, workDir)
+	if !ok {
+		return
+	}
+	mode := "server"
+	if config.GetNatsServerMode() == "leaf" {
+		mode = "leaf"
+	}
+	res, err := jsstore.Prepare(store.Dir, jsstore.State{Mode: mode, Domain: store.Domain}, time.Now())
+	if err != nil {
+		log.Printf("ERROR: JetStream store: checking %s for a mode or domain change: %v; starting with the store as it is", store.Dir, err)
+		return
+	}
+	switch {
+	case res.Discarded:
+		log.Printf("JetStream store: changed from %s, starting with an empty store; the old one had no streams and is deleted", res.Reason)
+	case res.MovedTo != "":
+		log.Printf("JetStream store: changed from %s, starting with an empty store; the old one is kept in %s", res.Reason, res.MovedTo)
+	}
+	if len(res.Stale) == 0 {
+		return
+	}
+	// In the background: a large store takes a while, and the start must not wait for it.
+	go func() {
+		for _, dir := range res.Stale {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("ERROR: JetStream store: deleting %s: %v", dir, err)
+				continue
+			}
+			log.Printf("JetStream store: deleted %s", dir)
+		}
+	}()
+}
+
 // newReconciler builds the JetStream account reconciler from the environment.
 func newReconciler(ctx context.Context, serverConfPath, jwtDir string) *jspurge.Reconciler {
 	r := &jspurge.Reconciler{
@@ -490,12 +544,12 @@ func newReconciler(ctx context.Context, serverConfPath, jwtDir string) *jspurge.
 		log.Printf("%s unset, JetStream data of removed accounts will not be purged", config.EnvNatsSysUserCredPath)
 		return r
 	}
-	clientURL := config.GetNatsClientURL()
+	client := natsClient()
 	r.ServerAccounts = func(ctx context.Context) (map[string]struct{}, error) {
-		return jspurge.ServerAccounts(ctx, clientURL, credsPath)
+		return jspurge.ServerAccounts(ctx, client)
 	}
 	r.Purge = func(ctx context.Context, account string) error {
-		return jspurge.PurgeAccount(ctx, clientURL, credsPath, account)
+		return jspurge.PurgeAccount(ctx, client, account)
 	}
 	log.Printf("JetStream purge: enabled=%t, grace=%s", r.Enabled, r.Grace)
 	return r
