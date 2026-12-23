@@ -2,9 +2,13 @@ package jspurge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -123,7 +127,16 @@ func (r *Reconciler) Run(ctx context.Context, quiet bool) {
 			continue
 		}
 		// The account stays in the state file until its store directory is gone, so a
-		// purge that did not finish is retried on the next run.
+		// purge that did not finish is retried on the next run. A clustered nats-server
+		// leaves the directory of an account that had no streams any more.
+		removed, err := removeEmptyTree(filepath.Join(storeDir, "jetstream", acc))
+		if err != nil {
+			log.Printf("ERROR: JetStream account %s: removing its empty directory: %v", acc, err)
+		}
+		if removed {
+			log.Printf("JetStream account %s has no data left, removed its empty directory", acc)
+			continue
+		}
 		log.Printf("JetStream account purge initiated for %s", acc)
 	}
 }
@@ -142,4 +155,34 @@ func (r *Reconciler) now() time.Time {
 		return r.Now()
 	}
 	return time.Now()
+}
+
+// removeEmptyTree removes dir when there are only directories in it, and reports whether
+// it did. It never removes a file: os.Remove refuses a directory that got one meanwhile.
+func removeEmptyTree(dir string) (bool, error) {
+	var dirs []string
+	hasFile := false
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			hasFile = true
+			return filepath.SkipAll
+		}
+		dirs = append(dirs, path)
+		return nil
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // nats-server is deleting it, or has done so
+	}
+	if err != nil || hasFile {
+		return false, err
+	}
+	for _, d := range slices.Backward(dirs) { // children first
+		if err := os.Remove(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+	}
+	return true, nil
 }

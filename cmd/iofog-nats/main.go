@@ -491,7 +491,8 @@ func natsClient() natsclient.Config {
 }
 
 // prepareStore moves the JetStream store aside when the server mode or the JetStream domain
-// changed since the store was written, and deletes the stores that are no longer needed. conf is
+// changed since the store was written, and deletes the stores that are no longer needed. In
+// an encrypted store it also moves broken key files aside (see jsstore.RepairKeys). conf is
 // the config nats-server starts with, workDir its working directory. An error is logged
 // and nats-server starts with the store as it is.
 func prepareStore(conf, workDir string) {
@@ -502,6 +503,10 @@ func prepareStore(conf, workDir string) {
 	mode := "server"
 	if config.GetNatsServerMode() == "leaf" {
 		mode = "leaf"
+	}
+	if store.Encrypted {
+		// Last, on the store nats-server starts with.
+		defer repairStoreKeys(store.Dir, store.Keys)
 	}
 	res, err := jsstore.Prepare(store.Dir, jsstore.State{Mode: mode, Domain: store.Domain}, time.Now())
 	if err != nil {
@@ -527,6 +532,18 @@ func prepareStore(conf, workDir string) {
 			log.Printf("JetStream store: deleted %s", dir)
 		}
 	}()
+}
+
+// repairStoreKeys repairs the encryption key files that a power cut left empty and logs
+// what it did.
+func repairStoreKeys(storeDir string, keys []string) {
+	repaired, err := jsstore.RepairKeys(storeDir, keys, time.Now())
+	for _, dir := range repaired {
+		log.Printf("WARNING: JetStream store: the encryption key file in %s was empty or cut short, probably by a power cut; moved it aside so that nats-server can start. Messages were not touched", dir)
+	}
+	if err != nil {
+		log.Printf("ERROR: JetStream store: repairing encryption key files: %v", err)
+	}
 }
 
 // newReconciler builds the JetStream account reconciler from the environment.

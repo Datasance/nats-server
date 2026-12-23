@@ -75,6 +75,10 @@ The wrapper handles SIGTERM and SIGINT, for example from `docker stop` or a Kube
 
 A JetStream store belongs to the server mode (`NATS_SERVER_MODE`) and JetStream domain that wrote it. The wrapper records both in `.iofog-nats-store.json` in the store directory. When one of them differs at a start of nats-server, the wrapper renames `<store_dir>/jetstream` to `<store_dir>/jetstream.prev-<old mode>-<date>` and nats-server starts with an empty store. Only the latest such copy is kept, and a store without streams is deleted instead. See [docs/operations.md](docs/operations.md#change-the-server-mode-or-jetstream-domain).
 
+## Encryption key repair after a power cut
+
+When the `jetstream` block sets an encryption key, the wrapper checks the `meta.key` file of each stream, consumer and cluster group before each start of nats-server. A power cut can leave this file empty, and a clustered nats-server crashes on it at every start. The wrapper renames a file that is too short to be valid to `meta.key.bad-<date>`, together with the index or consumer state that only this key can read. Messages stay in place and nothing is deleted. A stream whose messages the configured key can't open is left as it is. [Repair after a power cut](docs/operations.md#repair-after-a-power-cut) says what to do next.
+
 ## JetStream account purge (reconcile on account removal)
 
 When an account is removed from the JWT resolver directory, NATS no longer accepts that account but JetStream may still hold its data. The wrapper compares the accounts that have JetStream data on disk (subdirectories under the JetStream store directory) with the resolver accounts (`NATS_JWT_DIR`). It purges an account through the JetStream Account Purge API (`$JS.API.ACCOUNT.PURGE.{account}`), with the system account credentials, only when:
@@ -84,6 +88,8 @@ When an account is removed from the JWT resolver directory, NATS no longer accep
 - the account has been missing for at least `NATS_JETSTREAM_PURGE_GRACE` (default `1h`). The missing time is counted between checks and kept in `.iofog-nats-purge-pending.json` in the JetStream store directory, so it survives restarts. A gap between two checks adds at most 20 minutes, so downtime or a wall clock that jumps forward never shortens the grace period. An account that comes back within the grace period keeps its data.
 
 A removed account can stay loaded in a `server`-mode nats-server, which reloads with SIGHUP. Its streams are still purged after the grace period.
+
+After the purge request, the wrapper removes the account's directory from the store when it holds no files.
 
 The check runs once after startup, after each JWT change, and every 10 minutes. Any doubt skips the purge and logs an error: no answer from nats-server, or an unreadable state file (delete the file to start the grace period again). `$SYS.REQ.CLAIMS.LIST` needs the `full` or `cache` resolver. Set `NATS_SYS_USER_CRED_PATH` (and optionally `NATS_JETSTREAM_STORE_DIR`, or rely on parsing from the server config) to enable the purge; `NATS_JETSTREAM_PURGE=false` turns it off.
 
