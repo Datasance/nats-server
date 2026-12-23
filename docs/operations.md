@@ -69,6 +69,30 @@ The wrapper leaves the store as it is when:
 - the domain can't be read, because it is a `$VARIABLE` that isn't in the environment. The mode is still compared;
 - the marker file can't be read or the store can't be renamed. The wrapper logs an error.
 
+## Repair after a power cut
+
+This applies to an encrypted store, where the `jetstream` block sets `key`, `ek` or `encryption_key`. Each stream, consumer and cluster group has a `meta.key` file. `nats-server` writes it without waiting for the disk, so a power cut shortly after the stream or consumer was created can leave it empty. A clustered `nats-server` 2.15.4 then crashes at every start.
+
+Before each start of `nats-server`, the wrapper looks for `meta.key` files that are too short to be valid. It renames each one to `meta.key.bad-<date>`, and also renames the file that only the lost key can read:
+
+- for a stream or cluster group, the message index `msgs/index.db`. `nats-server` rebuilds it;
+- for a consumer, its state `o.dat`.
+
+Messages stay in place, because each message block has its own key file. The wrapper deletes nothing. It logs `the encryption key file in <folder> was empty or cut short`. What happens next depends on the server:
+
+| Server | Stream | Consumer |
+| --- | --- | --- |
+| Clustered | Back after the start, also with one replica. | Back after the start. With one replica it starts from its first message again, so messages can be delivered twice. |
+| Standalone | Not loaded, because its settings can't be read without the key. Create it again with the same settings: its messages are back. Different limits can remove messages. | Create it again. It starts from its first message. |
+
+The repair can't bring back messages that weren't on disk yet when the power was cut, or messages whose block key file is empty too. A stream with three replicas gets them from the other servers. A stream with one replica loses them. To lower the risk, use three replicas, or set `sync_interval: always` in the `jetstream` block, which makes each write slower.
+
+The renamed files are small. Delete them once the streams are complete; `nats-server` ignores them.
+
+The wrapper repairs a stream only when the configured key, or `prev_key`, opens its messages. Without `meta.key`, `nats-server` would delete messages it can't decrypt. With another key it logs an error with `not repaired` and changes nothing: set the right key and start the container again. The same happens when the key is a `$VARIABLE` that isn't in the environment.
+
+The wrapper doesn't look for broken key files when it can't find the key setting: the `jetstream` block is in an include file, or the name of the setting is in quotes.
+
 ## Log lines
 
 | Log text | Meaning |
@@ -83,6 +107,8 @@ The wrapper leaves the store as it is when:
 | `Reload request failed (...), sending SIGHUP` | The reload request didn't reach the server. |
 | `Credentials changed: nats-server reads them at the next connect, no reload needed` | A creds file changed. |
 | `Sent SIGHUP to nats-server for config reload` | A TLS change, or a reload without the reload request. |
+| `WARNING: JetStream store: the encryption key file in <folder> was empty or cut short, ...` | See [Repair after a power cut](#repair-after-a-power-cut). |
+| `ERROR: JetStream store: repairing encryption key files: ...` | A file could not be checked or renamed, or the configured key doesn't open the messages (`not repaired`). `nats-server` starts anyway. |
 | `Restarting nats-server: <reason>` | A restart: the config change needs one, a leaf could not apply a delete claim (`delete claim not applied: <accounts>`), or the check had no result on a leaf. |
 | `Sent SIGINT to nats-server for graceful stop (restart)` | A restart. |
 | `NATS server stopped for restart, starting again` | `nats-server` exited and the wrapper is starting it again. |
@@ -106,6 +132,7 @@ The wrapper leaves the store as it is when:
 | `JetStream account reconciliation: store_dir=... without_jwt=N` | The purge check listed the accounts. A periodic check logs only when N isn't 0. |
 | `JetStream account <account> has no JWT, purging its data in <grace> unless it comes back` | The grace period started for this account. |
 | `JetStream account purge initiated for <account>` | The purge request succeeded. |
+| `JetStream account <account> has no data left, removed its empty directory` | The account had no streams any more. |
 | `JetStream purge is off: not purging ...` | `NATS_JETSTREAM_PURGE=false`. |
 | `ERROR: JetStream purge skipped, nats-server did not list its accounts: ...` | `$SYS.REQ.CLAIMS.LIST` failed. Nothing is purged until it answers. |
 | `ERROR: the nats-server resolver lists ..., but ... has no JWT file for it; not purging ...` | The resolver directory of `nats-server` isn't `NATS_JWT_DIR`. |

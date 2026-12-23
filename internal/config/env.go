@@ -325,7 +325,8 @@ func valueInBlock(body, key string) (value string, quoted, found bool) {
 		if depth != 0 || len(body)-i < len(key) || !strings.EqualFold(body[i:i+len(key)], key) {
 			continue
 		}
-		if i > 0 && isConfKeyChar(body[i-1]) {
+		// A key starts a line or follows a separator; the same word elsewhere is a value.
+		if before := strings.TrimRight(body[:i], " \t\r"); before != "" && !strings.ContainsRune("\n,;}", rune(before[len(before)-1])) {
 			continue
 		}
 		rest := body[i+len(key):]
@@ -356,6 +357,10 @@ type JetStreamStore struct {
 	Dir string // store_dir, absolute
 	// Domain is the JetStream domain, "" for none. nil means it could not be read.
 	Domain *string
+	// Encrypted reports that the block sets an encryption key for the store.
+	Encrypted bool
+	// Keys are the current and the previous encryption key, as far as they can be read.
+	Keys []string
 }
 
 // ReadJetStreamStore reads the store directory and the domain from the jetstream block of
@@ -391,6 +396,18 @@ func ReadJetStreamStore(confPath, workDir string) (JetStreamStore, bool) {
 	}
 	if v, ok := blockValue(body, "domain"); ok {
 		st.Domain = &v
+	}
+	for _, key := range []string{"key", "ek", "encryption_key"} { // the names nats-server accepts
+		if _, _, found := valueInBlock(body, key); found {
+			v, known := blockValue(body, key)
+			st.Encrypted = v != "" || !known
+			break
+		}
+	}
+	for _, key := range []string{"key", "ek", "encryption_key", "prev_key", "prev_ek", "prev_encryption_key"} {
+		if v, ok := blockValue(body, key); ok && v != "" {
+			st.Keys = append(st.Keys, v)
+		}
 	}
 	return st, true
 }

@@ -87,7 +87,7 @@ To purge, the wrapper connects to `NATS_CLIENT_URL` with `NATS_SYS_USER_CRED_PAT
 $JS.API.ACCOUNT.PURGE.<account>
 ```
 
-The request times out after 10 seconds. A response without an `error` object counts as success. The account stays in the state file until its data folder is gone, so a purge that didn't finish is sent again on the next check.
+The request times out after 10 seconds. A response without an `error` object counts as success. The account stays in the state file until its data folder is gone, so a purge that didn't finish is sent again on the next check. A clustered `nats-server` keeps the folder of an account that had no streams left; after the purge request, the wrapper removes a folder that holds no files.
 
 If `NATS_SYS_USER_CRED_PATH` is empty, the wrapper still lists the accounts and logs the count, then skips the purge. `NATS_JETSTREAM_PURGE=false` turns the purge off; the wrapper then logs the missing accounts.
 
@@ -101,6 +101,7 @@ The check runs 3 seconds after startup, 3 seconds after each change that include
 | `$SYS.REQ.CLAIMS.UPDATE` and `$SYS.REQ.CLAIMS.DELETE` | `internal/claimsync/client.go` |
 | JetStream account purge | `internal/jspurge/jspurge.go`, `internal/jspurge/reconcile.go` |
 | Store moved aside on a mode or domain change | `internal/jsstore/jsstore.go` |
+| Repair of encryption key files | `internal/jsstore/repair.go`, `internal/jsstore/blockkey.go` |
 | TLS for the wrapper's own connections | `internal/natsclient/natsclient.go` |
 | Purge grace period and state file | `internal/jspurge/pending.go` |
 | Store directory lookup | `cmd/iofog-nats/main.go` (`jetStreamStoreDir`), `internal/config/env.go` |

@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Start after a power cut with an encrypted JetStream store**: a power cut shortly after a stream or consumer was created can leave its encryption key file (`meta.key`) empty. A clustered `nats-server` 2.15.4 then crashes at every start; a standalone one crashes when the stream is created again. Before each start, the wrapper now moves a `meta.key` that is too short to be valid aside, together with the index or consumer state that only this key can read. Messages stay in place and nothing is deleted. A stream whose messages the configured key can't open is left as it is. In a cluster the stream is back at once, also with one replica. On a standalone server, create the stream again with the same settings to get its messages back. See [Repair after a power cut](docs/operations.md#repair-after-a-power-cut).
+- **Repeated purge of deleted accounts without data**: when the last stream of an account was deleted before the account, a clustered `nats-server` kept the account's empty directory, and the wrapper sent and logged a purge request every 10 minutes. The wrapper now removes the empty directory after the purge request.
+- The server config parser no longer takes a value for a key, for example in `domain: key`.
 - The wrapper logs all `nats-server` output before it handles the child's exit. Before, the pipes could close first and cut off the last lines, such as a goroutine dump. A line longer than 1 MiB is cut at 1 MiB.
 
 - `make vulncheck` installs **govulncheck v1.11.0** (from v1.1.4) every run, so it is always built with the Go version in use. v1.1.4 cannot analyse Go 1.27 code, and a govulncheck binary built with an older Go fails to load Go 1.27 packages.

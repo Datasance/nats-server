@@ -157,3 +157,51 @@ func TestReconciler_corruptStateNoPurge(t *testing.T) {
 		t.Fatalf("purged %v with an unreadable state file", srv.purged)
 	}
 }
+
+// A clustered nats-server keeps the directory of a purged account that had no streams.
+func TestReconciler_removesTheEmptyDirectoryAfterThePurge(t *testing.T) {
+	storeDir, jwtDir := newReconcileDirs(t, []string{"A", "B", "C"}, []string{"A"})
+	streams := func(acc string) string { return filepath.Join(storeDir, "jetstream", acc, "streams") }
+	for _, dir := range []string{streams("A"), streams("B"), filepath.Join(streams("C"), "S", "msgs")} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(streams("C"), "S", "meta.inf")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &fakeServer{held: map[string]struct{}{"A": {}}}
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	r := newReconciler(storeDir, jwtDir, time.Hour, srv, &now)
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+	run := func(wantPurged ...string) {
+		t.Helper()
+		srv.purged = nil
+		r.Run(context.Background(), true)
+		if !reflect.DeepEqual(srv.purged, wantPurged) {
+			t.Fatalf("purged %v, want %v", srv.purged, wantPurged)
+		}
+	}
+
+	run()
+	if !exists(streams("B")) {
+		t.Fatal("removed a directory inside the grace period")
+	}
+	now = now.Add(time.Hour)
+	run("B", "C")
+	if exists(filepath.Dir(streams("B"))) || !exists(file) || !exists(streams("A")) {
+		t.Fatal("want only the empty directory of B removed")
+	}
+	// The server has finished deleting the stream of C.
+	if err := os.RemoveAll(filepath.Join(streams("C"), "S")); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * time.Minute)
+	run("C")
+	now = now.Add(10 * time.Minute)
+	run()
+	if exists(filepath.Dir(streams("C"))) {
+		t.Fatal("the empty directory of C is still there")
+	}
+}

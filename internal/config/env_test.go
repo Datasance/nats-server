@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -414,5 +415,50 @@ func TestReadJetStreamStore(t *testing.T) {
 				t.Fatalf("dir=%q domain=%q, want %q %q", st.Dir, domain, tt.wantDir, tt.wantDomain)
 			}
 		})
+	}
+}
+
+func TestReadJetStreamStore_keys(t *testing.T) {
+	t.Setenv("TEST_JS_KEY", "new")
+	for block, want := range map[string][]string{
+		`key: $TEST_JS_KEY, prev_key: "old"`: {"new", "old"},
+		`ek: a, prev_ek: $TEST_JS_UNSET`:     {"a"},
+		`cipher: aes`:                        nil,
+	} {
+		conf := filepath.Join(t.TempDir(), "server.conf")
+		if err := os.WriteFile(conf, []byte("jetstream { store_dir: /data, "+block+" }"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, _ := ReadJetStreamStore(conf, "/work"); !reflect.DeepEqual(st.Keys, want) {
+			t.Errorf("%s: keys = %q, want %q", block, st.Keys, want)
+		}
+	}
+}
+
+func TestReadJetStreamStore_encrypted(t *testing.T) {
+	t.Setenv("TEST_JS_KEY", "lab-only")
+	t.Setenv("TEST_JS_EMPTY", "")
+	for block, want := range map[string]bool{
+		`key: "lab-only"`:           true,
+		`EK = lab-only`:             true,
+		`encryption_key: "k", x: 1`: true,
+		`key: $TEST_JS_KEY`:         true,
+		`key: $TEST_JS_UNSET`:       true, // set, but with a value the wrapper can't read
+		`key: $TEST_JS_EMPTY`:       false,
+		`key: ""`:                   false,
+		`prev_key: "old"`:           false,
+		`# key: "lab-only"`:         false,
+		`domain: key`:               false,
+		`max_mem: 1G, key: k`:       true,
+		`tag: /data/key`:            false,
+		`cipher: aes`:               false,
+	} {
+		conf := filepath.Join(t.TempDir(), "server.conf")
+		if err := os.WriteFile(conf, []byte("jetstream {\n store_dir: /data\n "+block+"\n}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, ok := ReadJetStreamStore(conf, "/work"); !ok || st.Encrypted != want {
+			t.Errorf("%s: encrypted = %t (ok %t), want %t", block, st.Encrypted, ok, want)
+		}
 	}
 }
