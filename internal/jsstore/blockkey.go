@@ -46,7 +46,7 @@ func checkBlockKeys(dir, info string, keys []string) error {
 func opens(data []byte, info, context string, keys []string) bool {
 	for _, key := range keys {
 		mac := hmac.New(sha256.New, []byte(key))
-		mac.Write([]byte(info + context))
+		_, _ = mac.Write([]byte(info + context))
 		sum := mac.Sum(nil)
 		for _, newAEAD := range []func([]byte) (cipher.AEAD, error){chacha20poly1305.NewX, newAES} {
 			aead, err := newAEAD(sum)

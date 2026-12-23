@@ -166,7 +166,7 @@ func TestRepairKeys_goesOnAfterAnError(t *testing.T) {
 func sealBlockKey(t *testing.T, key, info, context string, newAEAD func([]byte) (cipher.AEAD, error)) string {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(key))
-	mac.Write([]byte(info + context))
+	_, _ = mac.Write([]byte(info + context))
 	aead, err := newAEAD(mac.Sum(nil))
 	if err != nil {
 		t.Fatal(err)
