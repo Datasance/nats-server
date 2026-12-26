@@ -3,12 +3,12 @@
   "creationInfo": {
     "created": "1970-01-01T00:00:00Z",
     "creators": [
-      "Tool: license-gen-1.0.0"
+      "Tool: license-gen-1.0.2"
     ]
   },
   "dataLicense": "CC0-1.0",
-  "documentNamespace": "https://github.com/eclipse-iofog/nats-server/sbom/7d6058da98e9d7f7e1c8c41a9e4d8d24af23974ca67b5b8a2e7a3ec5241d46d2",
-  "extractedLicensingInfos": [],
+  "documentNamespace": "https://github.com/eclipse-iofog/nats-server/sbom/7799f792d355a17272f210825546d700c2bdbefa903d80234ebe2071897129c3",
+  "hasExtractedLicensingInfos": [],
   "name": "nats-server",
   "packages": [
     {

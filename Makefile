@@ -22,7 +22,7 @@ GOSEC_VERSION ?= v2.30.0
 GOSEC_SCOPE           := ./cmd/... ./internal/...
 
 # license-gen writes the SBOM files from sbom.json
-LICENSEGEN_VERSION ?= v1.0.0
+LICENSEGEN_VERSION ?= v1.0.2
 LICENSEGEN         := go run github.com/Datasance/license-gen/cmd/license-gen@$(LICENSEGEN_VERSION)
 
 .PHONY: all build test lint lint-fix install-lint fmt fmt-check vet vulncheck security-code sbom sbom-check clean install docker-build
