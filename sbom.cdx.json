@@ -191,12 +191,12 @@
         {
           "name": "license-gen",
           "type": "application",
-          "version": "1.0.0"
+          "version": "1.0.2"
         }
       ]
     }
   },
-  "serialNumber": "urn:uuid:62cca545-2c1c-5155-b5a6-27b96c468106",
+  "serialNumber": "urn:uuid:1dc350f1-b349-5255-81bd-38656dd7b10a",
   "specVersion": "1.6",
   "version": 1
 }
